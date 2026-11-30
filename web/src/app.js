@@ -1617,7 +1617,7 @@ end
         return;
       }
       if (this.mapMode) {
-        const hasPlayableYou = !!this.callLua('__has_playable_you');
+        const hasPlayableYou = !!this.lua?.doStringSync('return __has_playable_you()');
         if (action === 'confirm') {
           this.enterMapCursor();
           return;
