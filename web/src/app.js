@@ -2199,15 +2199,19 @@ end
 
       await this.bootLevel(this.world, this.level);
 
-      const loop = () => {
+      let lastFrameTime = performance.now();
+      const loop = (now) => {
+        const dtMs = Math.min(100, Math.max(0, (now || performance.now()) - lastFrameTime));
+        lastFrameTime = now || performance.now();
         this.tick++;
         if (this.started && !this.titleVisible && !this.pauseOpen && !this.transitioning && !this.mapMode && !this.events.length) {
           const autoOn = this.system?.generaldata5?.values?.[15] || 0;
           if (autoOn > 0) {
             const delay = Math.max(1, Number(this.system?.generaldata5?.values?.[17]) || 10);
-            this.autoTimer++;
+            this.autoTimer += dtMs / (1000 / 60);
             if (this.autoTimer >= delay) {
-              this.autoTimer = 0;
+              this.autoTimer -= delay;
+              if (this.autoTimer >= delay) this.autoTimer = 0;
               this.callLua('command_auto');
             }
           } else {
