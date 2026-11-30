@@ -5,6 +5,8 @@
   const SAVE_KEY = 'baba-wasm-save-v1';
   const STATE_KEY = 'baba-wasm-current-v1';
   const SETTINGS_KEY = 'baba-wasm-settings-v1';
+  const BABA_FONT_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-?!,':;&%()/+*<>_\"|";
+  const BABA_FONT_MAP = Object.fromEntries([...BABA_FONT_CHARS].map((c, i) => [c, i]));
 
   const SCRIPT_FILES = [
     'load.lua', 'syntax.lua', 'clears.lua', 'map.lua', 'movement.lua',
@@ -194,6 +196,11 @@
       this.pauseIndex = 0;
       this.pauseItems = [];
       this.endingOverlay = null;
+      this.fontCache = new Map();
+      this.visionActive = false;
+      this.visionTargetX = 0;
+      this.visionTargetY = 0;
+      this.visionTargetDir = 0;
 
       const prefs = readStorageJson(SETTINGS_KEY, {});
       this.musicEnabled = prefs.musicEnabled !== false;
@@ -397,8 +404,9 @@
         MF_findfixed: (id) => (R.obj(id) ? Number(id) : null),
         MF_findunit_fixed: (id) => !!R.obj(id),
         MF_getfixed: (id) => {
+          if (!id) return null;
           for (const o of R.objects.values()) {
-            if (o.values[20] === id) return o.fixed;
+            if (!o.system && !o.dead && o.values[20] === id) return o.fixed;
           }
           return null;
         },
@@ -514,7 +522,17 @@
 
         MF_scrollroom: () => {},
         MF_setroomoffset: () => {},
-        MF_resetobjectpos: () => {},
+        MF_resetobjectpos: () => {
+          for (const o of R.objects.values()) {
+            if (o.system || o.dead) continue;
+            o.scaleX = 1;
+            o.scaleY = 1;
+            o.positioned = false;
+            o.strings[5] = '';
+            o.strings[8] = '';
+            o.flags[20] = false;
+          }
+        },
         MF_levelrotation: (angle) => { R.levelRotation = Number(angle) || 0; },
 
         MF_read: (kind, group, item) => R.store.read(kind, group, item),
@@ -583,11 +601,37 @@
         MF_setshader: () => {},
         MF_setshadervar: () => {},
 
-        MF_closevision: () => {},
-        MF_setupvision: () => {},
-        MF_setupvision_single: () => {},
-        MF_updatevision: () => {},
-        MF_updatevisionpos: () => {},
+        MF_closevision: () => {
+          R.visionActive = false;
+        },
+        MF_setupvision: () => {
+          R.visionActive = true;
+          const sd = R.system?.spritedata;
+          if (sd) {
+            R.visionTargetX = Number(sd.values[18]) || 0;
+            R.visionTargetY = Number(sd.values[19]) || 0;
+            R.visionTargetDir = Number(sd.values[20]) || 0;
+          }
+          const wallFixed = [];
+          for (const o of R.objects.values()) {
+            if (!o.system && !o.dead && o.values[0] !== 4 && o.values[14] > 10 && o.values[14] <= 15) {
+              wallFixed.push(o.fixed);
+            }
+          }
+          for (const f of wallFixed) {
+            R.callLua('setupvision_wall', f);
+          }
+        },
+        MF_setupvision_single: (fixed) => {
+          if (R.visionActive && fixed) R.callLua('setupvision_wall', fixed);
+        },
+        MF_updatevision: (dir) => {
+          R.visionTargetDir = ((Number(dir) || 0) % 4 + 4) % 4;
+        },
+        MF_updatevisionpos: (x, y) => {
+          R.visionTargetX = Number(x) || 0;
+          R.visionTargetY = Number(y) || 0;
+        },
 
         MF_delete: () => {},
         MF_clearcontrolicons: () => {},
@@ -665,6 +709,23 @@
 
     luaBootstraps() {
       return `
+function __set_vision_cam(x, y, dir)
+  if spritedata ~= nil then
+    spritedata.values[XCAMERA] = x
+    spritedata.values[YCAMERA] = y
+    spritedata.values[CAMDIR] = dir
+  end
+end
+
+function __check_initial_3d()
+  if (#units > 0) and (spritedata ~= nil) and (spritedata.values[VISION] == 0) then
+    local vistest,vt2 = findallfeature(nil,"is","3d",true)
+    if (vistest and #vistest > 0) or (vt2 and #vt2 > 0) then
+      visionmode(1, nil, true)
+    end
+  end
+end
+
 function __has_playable_you()
   local y1 = getunitswitheffect("you", true)
   if (y1 ~= nil) and (#y1 > 0) then return true end
@@ -940,6 +1001,7 @@ end
       this.events = [];
       this.levelBonusCount = 0;
       this.levelRotation = 0;
+      this.visionActive = false;
       this.backcolour = [0, 4];
       this.backcolourDim = false;
       this.setStatus(`loading ${level}…`);
@@ -1047,6 +1109,7 @@ end
       this.callLua('dynamictiling');
       this.callLua('code');
       this.callLua('effectblock');
+      this.callLua('__check_initial_3d');
 
       const music = this.store.read('level', 'general', 'music') || 'baba';
       this.playMusic(music, 0);
@@ -1730,8 +1793,14 @@ end
             'effectblock', 'diceblock',
           ];
           for (const step of steps) this.callLua(step);
+          if (this.visionActive || this.system?.spritedata?.values?.[16] === 1) {
+            this.callLua('updatevisiontargets');
+          }
         } else {
           this.callLua('command', luaAction);
+          if (this.visionActive || this.system?.spritedata?.values?.[16] === 1) {
+            this.callLua('updatevisiontargets');
+          }
         }
       } catch (err) {
         this.reportLuaError(err, luaAction);
@@ -1875,6 +1944,84 @@ end
       }
     }
 
+    tintedFont(color = '#ffffff') {
+      const sheet = this.getImage('web/assets/baba_font.png');
+      if (!sheet) return null;
+      const key = String(color || '#ffffff');
+      if (this.fontCache.has(key)) return this.fontCache.get(key);
+      const c = document.createElement('canvas');
+      c.width = sheet.width;
+      c.height = sheet.height;
+      const cctx = c.getContext('2d');
+      cctx.imageSmoothingEnabled = false;
+      cctx.drawImage(sheet, 0, 0);
+      cctx.globalCompositeOperation = 'source-in';
+      cctx.fillStyle = key;
+      cctx.fillRect(0, 0, c.width, c.height);
+      this.fontCache.set(key, c);
+      return c;
+    }
+
+    drawBitmapText(ctx, text, x, y, scale = 1, color = '#ffffff', align = 'left', baseline = 'top', spacing = 1) {
+      const str = String(text ?? '').toUpperCase();
+      if (!str) return;
+      const sheet = this.tintedFont(color);
+      if (!sheet) {
+        ctx.save();
+        ctx.fillStyle = color;
+        ctx.font = `bold ${Math.round(16 * scale)}px BabaFont,monospace`;
+        ctx.textAlign = align;
+        ctx.textBaseline = baseline;
+        ctx.fillText(str, x, y);
+        ctx.restore();
+        return;
+      }
+      const gw = 8;
+      const gh = 24;
+      const step = (gw + spacing) * scale;
+      const spaceAdv = 7 * scale;
+      let totalW = 0;
+      for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+        totalW += ch === ' ' ? spaceAdv : step;
+      }
+      if (str.length > 0 && str[str.length - 1] !== ' ') totalW -= spacing * scale;
+
+      let ox = x;
+      if (align === 'center') ox = x - totalW / 2;
+      else if (align === 'right') ox = x - totalW;
+
+      const drawH = gh * scale;
+      let oy = y;
+      if (baseline === 'middle') oy = y - drawH / 2;
+      else if (baseline === 'bottom') oy = y - drawH;
+
+      const prevSmooth = ctx.imageSmoothingEnabled;
+      ctx.imageSmoothingEnabled = false;
+      let cx = ox;
+      for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+        if (ch === ' ') {
+          cx += spaceAdv;
+          continue;
+        }
+        const idx = BABA_FONT_MAP[ch];
+        if (idx !== undefined) {
+          ctx.drawImage(sheet, idx * gw, 0, gw, gh, Math.round(cx), Math.round(oy), Math.round(gw * scale), Math.round(drawH));
+        } else {
+          ctx.save();
+          ctx.fillStyle = color;
+          ctx.font = `bold ${Math.round(14 * scale)}px BabaFont,monospace`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillText(ch, Math.round(cx), Math.round(oy + 4 * scale));
+          ctx.restore();
+        }
+        cx += step;
+      }
+      ctx.imageSmoothingEnabled = prevSmooth;
+    }
+
     renderControlSpecials(ctx) {
       if (!this.controlSpecialGroups.length) return;
       const dirs = { right: 0, up: 8, left: 16, down: 24 };
@@ -1904,11 +2051,8 @@ end
           } else {
             const keytext = { undo: 'Z', pause: 'P', restart: 'R', confirm: 'ENTER' }[base] || '';
             if (keytext) {
-              ctx.fillStyle = 'rgba(255,255,255,.92)';
-              ctx.font = `${Math.max(8, this.tile * (keytext.length > 1 ? 0.28 : 0.46))}px BabaFont,monospace`;
-              ctx.textAlign = 'center';
-              ctx.textBaseline = 'middle';
-              ctx.fillText(keytext, cx, cy + 1);
+              const s = Math.max(0.55, (this.tile / 24) * (keytext.length > 1 ? 0.55 : 0.9));
+              this.drawBitmapText(ctx, keytext, cx, cy, s, '#ffffff', 'center', 'middle', 1);
             } else if (wide) {
               ctx.strokeStyle = 'rgba(255,255,255,.92)';
               ctx.lineWidth = Math.max(1, this.tile / 18);
@@ -1923,11 +2067,7 @@ end
         const cx = this.xoffset + ((group.minx + group.maxx + 1) / 2) * this.tile;
         const y = this.yoffset + (group.maxy + 1) * this.tile + this.tile * 0.25;
         if (group.family === 'menu') {
-          ctx.fillStyle = 'rgba(255,255,255,.92)';
-          ctx.font = '11px BabaFont,monospace';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText('PAUSE', cx, y + this.tile * 0.48);
+          this.drawBitmapText(ctx, 'PAUSE', cx, y + this.tile * 0.48, 0.95, '#ffffff', 'center', 'middle', 1);
         } else {
           const label = { sprite: `button_${group.family}`, root: false, colour: [0, 3], values: { 2: 0, 5: 0, 9: 0 }, direction: 0, frame: 0, className: 'button' };
           const img = this.tintedImage(label, 0, frame);
@@ -1951,12 +2091,8 @@ end
       const blossoms = this.totalAreaClears();
       const xRight = this.canvas.width - 14;
       ctx.save();
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'middle';
-      ctx.font = 'bold 16px BabaFont,monospace';
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(String(spores), xRight - 24, 18);
-      ctx.fillText(String(blossoms), xRight - 24, 44);
+      this.drawBitmapText(ctx, String(spores), xRight - 24, 18, 1.0, '#ffffff', 'right', 'middle', 1);
+      this.drawBitmapText(ctx, String(blossoms), xRight - 24, 44, 1.0, '#ffffff', 'right', 'middle', 1);
       // Spore / dandelion icon
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
@@ -1971,6 +2107,7 @@ end
       // Blossom / flower icon
       const flower = this.getImage(`${DATA_ROOT}Sprites/flower_0_${(Math.floor(this.tick / 12) % 3) + 1}.png`);
       if (flower) {
+        ctx.imageSmoothingEnabled = false;
         ctx.drawImage(flower, xRight - 22, 32, 22, 22);
       } else {
         ctx.beginPath();
@@ -1986,15 +2123,14 @@ end
       ctx.strokeStyle = selected ? '#9ec2f0' : '#587bb5';
       ctx.lineWidth = 2;
       ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
-      ctx.fillStyle = accentColor;
-      ctx.font = 'bold 15px BabaFont,monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+      this.drawBitmapText(ctx, label, x + w / 2, y + h / 2, 0.95, accentColor, 'center', 'middle', 1);
       if (selected) {
         const frame = (Math.floor(this.tick / 12) % 3) + 1;
         const baba = this.getImage(`${DATA_ROOT}Sprites/baba_0_${frame}.png`);
-        if (baba) ctx.drawImage(baba, Math.round(x - 28), Math.round(y + (h - 22) / 2), 22, 22);
+        if (baba) {
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(baba, Math.round(x - 28), Math.round(y + (h - 22) / 2), 22, 22);
+        }
       }
     }
 
@@ -2039,11 +2175,7 @@ end
           ctx.beginPath();
           ctx.arc(cx, cy + this.tile * 0.22, badgeR, 0, Math.PI * 2);
           ctx.fill();
-          ctx.fillStyle = '#ffffff';
-          ctx.font = `bold ${Math.max(8, Math.round(this.tile * 0.34))}px BabaFont,monospace`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(String(p.requirement), cx, cy + this.tile * 0.22 + 1);
+          this.drawBitmapText(ctx, String(p.requirement), cx, cy + this.tile * 0.22, Math.max(0.55, this.tile / 36), '#ffffff', 'center', 'middle', 0);
           continue;
         }
         let dir = 0;
@@ -2085,6 +2217,7 @@ end
           }
         } else {
           const label = n.number < 10 ? String(n.number).padStart(2, '0') : String(n.number);
+          const textColor = done ? rgb : '#ffffff';
           if (done) {
             ctx.fillStyle = 'rgba(20, 26, 42, 0.9)';
             ctx.strokeStyle = rgb;
@@ -2093,18 +2226,13 @@ end
             ctx.roundRect(cx - size / 2, cy - size / 2, size, size, r);
             ctx.fill();
             ctx.stroke();
-            ctx.fillStyle = rgb;
           } else {
             ctx.fillStyle = 'rgba(10, 12, 20, 0.78)';
             ctx.beginPath();
             ctx.roundRect(cx - size * 0.48, cy - size * 0.44, size * 0.96, size * 0.88, r);
             ctx.fill();
-            ctx.fillStyle = '#ffffff';
           }
-          ctx.font = `bold ${Math.max(10, Math.round(this.tile * 0.56))}px BabaFont,monospace`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(label, cx, cy + 1);
+          this.drawBitmapText(ctx, label, cx, cy, Math.max(0.6, this.tile / 32), textColor, 'center', 'middle', 0);
         }
       }
 
@@ -2115,22 +2243,14 @@ end
         this.drawMapCursor(ctx, cx, cy);
       }
 
-      ctx.fillStyle = 'rgba(255,255,255,.96)';
-      ctx.font = 'bold 16px BabaFont,monospace';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
       const titleNode = curNode || data.nodes.find((n) => n.x === data.selector[0] && n.y === data.selector[1]);
       const targetName = titleNode ? (this.levelMeta(this.world, titleNode.file).name || titleNode.name || '') : '';
       const heading = targetName || this.levelMeta(this.world, this.level).name || 'map';
-      ctx.fillText(heading.toUpperCase(), 14, 6);
+      this.drawBitmapText(ctx, heading, 14, 4, 1.0, '#ffffff', 'left', 'top', 1);
 
       const required = Number(this.levelMeta(this.world, this.level).unlockcount) || 0;
       if (required > 0) {
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'top';
-        ctx.font = 'bold 16px BabaFont,monospace';
-        ctx.fillStyle = 'rgba(255,255,255,.96)';
-        ctx.fillText(`${this.clearedCount(this.level)}/${required}`, this.canvas.width - 72, 8);
+        this.drawBitmapText(ctx, `${this.clearedCount(this.level)}/${required}`, this.canvas.width - 72, 4, 1.0, '#ffffff', 'right', 'top', 1);
       }
 
       this.drawProgressCounters(ctx);
@@ -2147,11 +2267,7 @@ end
       const rawName = (meta.name || this.level).toUpperCase();
       const heading = (!this.mapMode && levelNum) ? `LEVEL ${levelNum[1]}: ${rawName}` : rawName;
 
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'top';
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 17px BabaFont,monospace';
-      ctx.fillText(heading, cx, 8);
+      this.drawBitmapText(ctx, heading, cx, 6, 1.05, '#ffffff', 'center', 'top', 1);
 
       this.drawProgressCounters(ctx);
 
@@ -2173,22 +2289,18 @@ end
           if (raw) rules = String(raw).split('\n').filter(Boolean);
         } catch (_) {}
         if (rules.length) {
-          const rulesY = startY + this.pauseItems.length * (btnH + gap) + 28;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'top';
-          ctx.fillStyle = '#ffffff';
-          ctx.font = 'bold 15px BabaFont,monospace';
-          ctx.fillText('RULES:', cx, rulesY);
+          const rulesY = startY + this.pauseItems.length * (btnH + gap) + 26;
+          this.drawBitmapText(ctx, 'RULES:', cx, rulesY, 0.95, '#ffffff', 'center', 'top', 1);
           const maxRows = 7;
           const cols = Math.min(3, Math.ceil(rules.length / maxRows));
           const rowsPerCol = Math.ceil(rules.length / cols);
           const colW = cols === 1 ? 0 : (cols === 2 ? 320 : 265);
-          ctx.font = cols > 1 ? 'bold 13px BabaFont,monospace' : 'bold 15px BabaFont,monospace';
+          const rScale = cols > 1 ? 0.8 : 0.95;
           for (let i = 0; i < rules.length; i++) {
             const col = Math.floor(i / rowsPerCol);
             const row = i % rowsPerCol;
             const rx = cx + (col - (cols - 1) / 2) * colW;
-            ctx.fillText(rules[i], rx, rulesY + 22 + row * 18);
+            this.drawBitmapText(ctx, rules[i], rx, rulesY + 24 + row * 20, rScale, '#ffffff', 'center', 'top', 1);
           }
         }
       }
@@ -2200,21 +2312,12 @@ end
       ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
       const cx = this.canvas.width / 2;
       const accent = this.paletteColor(4, 1);
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = `rgb(${accent[0] | 0},${accent[1] | 0},${accent[2] | 0})`;
-      ctx.font = '30px BabaFont,monospace';
-      ctx.fillText(this.endingOverlay.title, cx, 178);
-      ctx.fillStyle = 'rgba(255,255,255,0.88)';
-      ctx.font = '16px BabaFont,monospace';
-      ctx.fillText(this.endingOverlay.subtitle, cx, 232);
-      ctx.fillStyle = 'rgba(255,255,255,0.6)';
-      ctx.font = '13px BabaFont,monospace';
-      ctx.fillText('BABA IS YOU BY ARVI TEIKARI (HEMPULI)', cx, 286);
+      const accentHex = `rgb(${accent[0] | 0},${accent[1] | 0},${accent[2] | 0})`;
+      this.drawBitmapText(ctx, this.endingOverlay.title, cx, 168, 2.0, accentHex, 'center', 'middle', 2);
+      this.drawBitmapText(ctx, this.endingOverlay.subtitle, cx, 232, 1.05, '#e8e8ee', 'center', 'middle', 1);
+      this.drawBitmapText(ctx, 'BABA IS YOU BY ARVI TEIKARI (HEMPULI)', cx, 286, 0.85, '#9ca4b8', 'center', 'middle', 1);
       if (Math.floor(this.tick / 30) % 2 === 0) {
-        ctx.fillStyle = 'rgba(255,255,255,0.75)';
-        ctx.font = '12px BabaFont,monospace';
-        ctx.fillText('PRESS ENTER OR SPACE TO CONTINUE', cx, this.canvas.height - 54);
+        this.drawBitmapText(ctx, 'PRESS ENTER OR SPACE TO CONTINUE', cx, this.canvas.height - 54, 0.85, '#cfd6e6', 'center', 'middle', 1);
       }
     }
 
@@ -2320,26 +2423,18 @@ end
       }
 
       const cx = this.canvas.width / 2;
-      // Hand-styled BABA IS YOU title logo matching the native menu
-      ctx.save();
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.font = 'bold 80px BabaFont,monospace';
-      ctx.fillStyle = '#d9396a';
-      ctx.fillText('BABA', cx - 156, 128);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText('IS', cx + 10, 128);
-      ctx.fillStyle = '#d9396a';
-      ctx.fillText('YOU', cx + 158, 128);
+      // Authentic hand-drawn BABA IS YOU bitmap font title logo
+      this.drawBitmapText(ctx, 'BABA', cx - 156, 124, 5.2, '#d9396a', 'center', 'middle', 1);
+      this.drawBitmapText(ctx, 'IS', cx + 10, 124, 5.2, '#ffffff', 'center', 'middle', 1);
+      this.drawBitmapText(ctx, 'YOU', cx + 158, 124, 5.2, '#d9396a', 'center', 'middle', 1);
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 4;
       ctx.setLineDash([14, 10]);
       ctx.beginPath();
-      ctx.moveTo(cx - 200, 196);
-      ctx.lineTo(cx + 200, 196);
+      ctx.moveTo(cx - 200, 198);
+      ctx.lineTo(cx + 200, 198);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.restore();
 
       const wId = this.selectedTitleWorld();
       const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === wId) || { label: wId.toUpperCase() };
@@ -2361,21 +2456,152 @@ end
       if (baba) {
         ctx.fillStyle = '#08080c';
         ctx.fillRect(cx + 158, 247, 36, 34);
+        ctx.imageSmoothingEnabled = false;
         ctx.drawImage(baba, cx + 165, 253, 22, 22);
       }
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.font = 'bold 14px BabaFont,monospace';
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(worldInfo.label, cx + 300, 255);
-      ctx.fillStyle = '#7bb4f2';
-      ctx.fillText('SLOT 1', cx + 300, 275);
+      this.drawBitmapText(ctx, worldInfo.label, cx + 300, 254, 0.9, '#ffffff', 'center', 'middle', 1);
+      this.drawBitmapText(ctx, 'SLOT 1', cx + 300, 275, 0.85, '#7bb4f2', 'center', 'middle', 1);
 
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'bottom';
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 13px BabaFont,monospace';
-      ctx.fillText('VERSION 481D', 10, this.canvas.height - 6);
+      this.drawBitmapText(ctx, 'VERSION 481D', 10, this.canvas.height - 4, 0.85, '#ffffff', 'left', 'bottom', 1);
+    }
+
+    drawTrapezoidSprite(ctx, img, x, y, w, h, shaderStr) {
+      if (!shaderStr) {
+        ctx.drawImage(img, Math.round(x - w / 2), Math.round(y - h / 2), Math.round(w), Math.round(h));
+        return;
+      }
+      const p = shaderStr.split(',').map(Number);
+      if (p.length < 6 || p.some(Number.isNaN)) {
+        ctx.drawImage(img, Math.round(x - w / 2), Math.round(y - h / 2), Math.round(w), Math.round(h));
+        return;
+      }
+      const [topw, botw, lefth, righth, topc, botc] = p;
+      const left = x - w / 2;
+      const top = y - h / 2;
+
+      if (Math.abs(topw - botw) > 0.005 || Math.abs(topc - botc) > 0.005) {
+        const slices = clamp(Math.ceil(Math.abs(h) / 2), 6, 32);
+        const sh = img.height / slices;
+        const dh = h / slices;
+        for (let i = 0; i < slices; i++) {
+          const t = (i + 0.5) / slices;
+          const sw = (topw + (botw - topw) * t) * w;
+          const sc = (topc + (botc - topc) * t) * w;
+          const dx = left + sc - sw / 2;
+          const dy = top + i * dh;
+          ctx.drawImage(img, 0, i * sh, img.width, sh + 0.5, dx, dy, sw, dh + 0.8);
+        }
+      } else if (Math.abs(lefth - righth) > 0.005) {
+        const slices = clamp(Math.ceil(Math.abs(w) / 2), 6, 32);
+        const sw = img.width / slices;
+        const dw = w / slices;
+        for (let i = 0; i < slices; i++) {
+          const t = (i + 0.5) / slices;
+          const sh = (lefth + (righth - lefth) * t) * h;
+          const dx = left + i * dw;
+          const dy = y - sh / 2;
+          ctx.drawImage(img, i * sw, 0, sw + 0.5, img.height, dx, dy, dw + 0.8, sh);
+        }
+      } else {
+        ctx.drawImage(img, Math.round(left), Math.round(top), Math.round(w), Math.round(h));
+      }
+    }
+
+    renderVision3D(ctx) {
+      const sd = this.system?.spritedata;
+      if (!sd || sd.values[16] !== 1) return false;
+
+      // Smoothly interpolate camera position and angle toward MF_updatevision targets
+      const curX = Number(sd.values[18]) || 0;
+      const curY = Number(sd.values[19]) || 0;
+      const curD = Number(sd.values[20]) || 0;
+      const dx = this.visionTargetX - curX;
+      const dy = this.visionTargetY - curY;
+      const nx = Math.abs(dx) < 0.01 ? this.visionTargetX : curX + dx * 0.35;
+      const ny = Math.abs(dy) < 0.01 ? this.visionTargetY : curY + dy * 0.35;
+      let dd = ((this.visionTargetDir - curD) % 4 + 6) % 4 - 2;
+      const nd = Math.abs(dd) < 0.01 ? this.visionTargetDir : ((curD + dd * 0.32) % 4 + 4) % 4;
+      this.callLua('__set_vision_cam', nx, ny, nd);
+
+      this.callLua('extrarender');
+
+      const bg = this.paletteColor(this.backcolour[0], this.backcolour[1], this.backcolourDim);
+      ctx.fillStyle = `rgb(${bg[0] | 0},${bg[1] | 0},${bg[2] | 0})`;
+      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+
+      // Subtle 3D perspective floor grid matching grid_3d()
+      const horizonY = this.canvas.height * 0.5;
+      const gridCol = this.paletteColor(1, 2);
+      ctx.save();
+      ctx.strokeStyle = `rgba(${gridCol[0] | 0},${gridCol[1] | 0},${gridCol[2] | 0},0.42)`;
+      ctx.lineWidth = 1;
+      for (let z = 1; z <= 8; z++) {
+        const negz = 8 - z;
+        const scale = 13 - (10 - (negz * (0.5 * (negz + 1))) / 2 - 1);
+        const gy = horizonY + 12 * scale;
+        if (gy <= this.canvas.height) {
+          ctx.beginPath();
+          ctx.moveTo(0, gy);
+          ctx.lineTo(this.canvas.width, gy);
+          ctx.stroke();
+        }
+      }
+      for (let i = -3; i <= 3; i++) {
+        const hor = i - 0.5;
+        const xFar = this.canvas.width * 0.5 - hor * 4 * 24;
+        const xNear = this.canvas.width * 0.5 - hor * 12 * 24;
+        ctx.beginPath();
+        ctx.moveTo(xFar, horizonY + 48);
+        ctx.lineTo(xNear, this.canvas.height);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      const camTargetId = sd.values[17];
+      const objs = [];
+      for (const o of this.objects.values()) {
+        if (o.system || o.dead || o.visible === false) continue;
+        if (!o.flags?.[20] || (o.values[24] ?? -1) < 0) continue;
+        if (o.values[20] === camTargetId && o.values[0] !== 4) continue;
+        objs.push(o);
+      }
+
+      // Painter's algorithm: far ZPOS first, then lower ZLAYER first, then front wall faces last
+      objs.sort((a, b) =>
+        (b.values[24] - a.values[24]) ||
+        (a.values[14] - b.values[14]) ||
+        ((a.values[0] === 4 ? 1 : 0) - (b.values[0] === 4 ? 1 : 0)) ||
+        (a.fixed - b.fixed)
+      );
+
+      ctx.imageSmoothingEnabled = false;
+      for (const o of objs) {
+        const frame = ((Math.floor(this.tick / 12) + (o.frame || 0)) % 3) + 1;
+        const dir = this.spriteDir(o);
+        let img = this.tintedImage(o, dir, frame);
+        if (!img) img = this.tintedImage(o, 0, frame) || this.tintedImage(o, dir, 1) || this.tintedImage(o, 0, 1);
+        if (!img) continue;
+
+        const w = 24 * (o.scaleX || 1);
+        const h = 24 * (o.scaleY || 1);
+        if (w <= 0.5 || h <= 0.5) continue;
+
+        let alpha = (o.values[17] === true || o.flags?.[17] === true) ? 0.35 : 1;
+        const cc = String(o.strings[8] || '').split(',');
+        if (cc.length >= 3) {
+          const fog = Number(cc[2]) || 0;
+          if (fog > 0) alpha *= clamp(1 - fog / 75, 0.22, 1);
+        }
+        ctx.globalAlpha = alpha;
+        this.drawTrapezoidSprite(ctx, img, o.x, o.y, w, h, o.strings[5]);
+        ctx.globalAlpha = 1;
+      }
+
+      // Compact top-left 3D compass/mode indicator
+      const dirs = ['E', 'N', 'W', 'S'];
+      const dirLabel = dirs[((Math.round(this.visionTargetDir) % 4) + 4) % 4];
+      this.drawBitmapText(ctx, `3D ${dirLabel}`, 12, 8, 0.85, 'rgba(255,255,255,0.65)', 'left', 'top', 1);
+      return true;
     }
 
     render() {
@@ -2404,7 +2630,9 @@ end
       this.renderLevelImages(ctx);
       this.renderLevelSpecials(ctx);
 
-      if (this.started) {
+      if (this.started && this.visionActive && this.renderVision3D(ctx)) {
+        // Rendered via first-person 3D vision pipeline
+      } else if (this.started) {
         const objs = [...this.objects.values()].filter(
           (o) => !o.system && !o.dead && o.visible !== false && o.className !== 'edge'
         );

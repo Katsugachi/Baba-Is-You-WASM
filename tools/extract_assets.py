@@ -14,6 +14,20 @@ TARGETS = {
     'title.png': 1824,
 }
 
+# Exact 8x24 hand-drawn Baba Is You bitmap font glyphs in Base Files/Assets.dat
+FONT_GLYPHS = [
+    ('A', 2269), ('B', 769), ('C', 1490), ('D', 1491), ('E', 18), ('F', 403),
+    ('G', 404), ('H', 141), ('I', 109), ('J', 405), ('K', 1438), ('L', 407),
+    ('M', 409), ('N', 408), ('O', 410), ('P', 411), ('Q', 412), ('R', 413),
+    ('S', 414), ('T', 415), ('U', 416), ('V', 417), ('W', 418), ('X', 419),
+    ('Y', 420), ('Z', 421), ('0', 58), ('1', 423), ('2', 424), ('3', 425),
+    ('4', 427), ('5', 428), ('6', 429), ('7', 430), ('8', 431), ('9', 432),
+    ('.', 433), ('-', 434), ('?', 435), ('!', 436), (',', 437), ("'", 438),
+    (':', 439), (';', 581), ('&', 601), ('%', 602), ('(', 637), (')', 713),
+    ('/', 639), ('+', 1605), ('*', 3180), ('<', 226), ('>', 50), ('_', 41),
+    ('"', 3110), ('|', 3183),
+]
+
 
 def lz4_decompress_block(src):
     out = bytearray()
@@ -98,6 +112,24 @@ def main():
         with open(out_path, 'wb') as out:
             out.write(encode_rgba_png(w, h, rgba))
         print(f'Extracted {filename} ({w}x{h}) from Assets.dat[{index}]')
+
+    # Pack 8x24 hand-drawn Baba bitmap font into a single horizontal strip PNG
+    gw, gh = 8, 24
+    strip_w = gw * len(FONT_GLYPHS)
+    strip = bytearray(strip_w * gh * 4)
+    for col, (ch, index) in enumerate(FONT_GLYPHS):
+        off, length = struct.unpack_from('<II', data, index * 8)
+        w, h, rgba = decode_chowdren_image(data[off:off + length])
+        if (w, h) != (gw, gh):
+            raise ValueError(f'Font glyph {ch!r} ({index}) has unexpected size {w}x{h}')
+        for y in range(gh):
+            src_row = y * gw * 4
+            dst_row = (y * strip_w + col * gw) * 4
+            strip[dst_row:dst_row + gw * 4] = rgba[src_row:src_row + gw * 4]
+    font_path = os.path.join(OUT_DIR, 'baba_font.png')
+    with open(font_path, 'wb') as out:
+        out.write(encode_rgba_png(strip_w, gh, bytes(strip)))
+    print(f'Extracted baba_font.png ({strip_w}x{gh}, {len(FONT_GLYPHS)} glyphs)')
 
 
 if __name__ == '__main__':
