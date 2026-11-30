@@ -1058,36 +1058,54 @@ end
           y: Number(read('paths', i, 'Y')) || 0,
           style: Number(read('paths', i, 'style')) || 0,
           dir: Number(read('paths', i, 'dir')) || 0,
+          gate: Number(read('paths', i, 'gate')) || 0,
+          requirement: Number(read('paths', i, 'requirement')) || 0,
         });
       }
 
       data.nodeAt = new Map(data.nodes.map((n) => [`${n.x},${n.y}`, n]));
+      data.pathAt = new Map(data.paths.map((p) => [`${p.x},${p.y}`, p]));
       data.pathSet = new Set(data.paths.map((p) => `${p.x},${p.y}`));
       data.edges = new Map(data.nodes.map((n) => [n.file, new Set()]));
+      return data;
+    }
 
-      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-      for (const start of data.nodes) {
-        const seen = new Set([`${start.x},${start.y}`]);
-        const queue = [[start.x, start.y]];
-        let head = 0;
-        while (head < queue.length) {
-          const [x, y] = queue[head++];
-          for (const [dx, dy] of dirs) {
-            const nx = x + dx;
-            const ny = y + dy;
-            const key = `${nx},${ny}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            const other = data.nodeAt.get(key);
-            if (other) {
-              if (other !== start) data.edges.get(start.file).add(other.file);
-              continue;
-            }
-            if (data.pathSet.has(key)) queue.push([nx, ny]);
-          }
+    totalWorldClears() {
+      const saved = this.store.saveData[this.world] || {};
+      let count = 0;
+      for (const [file, val] of Object.entries(saved)) {
+        if (Number(val) >= 3 && this.bundle.levels[this.world]?.[file]) {
+          if (Number(this.levelMeta(this.world, file).leveltype) !== 1) count++;
         }
       }
-      return data;
+      return count;
+    }
+
+    totalAreaClears() {
+      let count = 0;
+      for (const candidate of Object.keys(this.bundle.levels[this.world] || {})) {
+        const meta = this.levelMeta(this.world, candidate);
+        if (Number(meta.leveltype) !== 1 || (Number(meta.levels) || 0) === 0) continue;
+        if (this.mapProgress(candidate) || this.completion(candidate) >= 3) count++;
+      }
+      return count;
+    }
+
+    totalBonuses() {
+      const saved = this.store.saveData[`${this.world}_bonus`] || {};
+      let count = 0;
+      for (const val of Object.values(saved)) {
+        if (Number(val) > 0) count++;
+      }
+      return count;
+    }
+
+    isGateOpen(path) {
+      if (!path || path.gate <= 0 || path.requirement <= 0) return true;
+      if (path.gate === 1) return this.totalWorldClears() >= path.requirement;
+      if (path.gate === 2) return this.totalAreaClears() >= path.requirement;
+      if (path.gate === 3) return this.totalBonuses() >= path.requirement;
+      return false;
     }
 
     completion(file) {
@@ -1112,6 +1130,32 @@ end
     refreshMapUnlocks() {
       const data = this.mapData;
       if (!data) return;
+
+      data.edges = new Map(data.nodes.map((n) => [n.file, new Set()]));
+      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      for (const start of data.nodes) {
+        const seen = new Set([`${start.x},${start.y}`]);
+        const queue = [[start.x, start.y]];
+        let head = 0;
+        while (head < queue.length) {
+          const [x, y] = queue[head++];
+          for (const [dx, dy] of dirs) {
+            const nx = x + dx;
+            const ny = y + dy;
+            const key = `${nx},${ny}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const other = data.nodeAt.get(key);
+            if (other) {
+              if (other !== start) data.edges.get(start.file).add(other.file);
+              continue;
+            }
+            const pathTile = data.pathAt.get(key);
+            if (pathTile && this.isGateOpen(pathTile)) queue.push([nx, ny]);
+          }
+        }
+      }
+
       data.unlocked = new Set();
       for (const n of data.nodes) {
         if (n.state >= 2 || this.completion(n.file) > 0) data.unlocked.add(n.file);
@@ -1727,6 +1771,17 @@ end
         const line = { sprite: 'line', root: true, colour: [0, 3], values: { 2: 1, 5: dir, 9: 0 }, direction: dir, frame: 0, className: 'line' };
         const img = this.tintedImage(line, dir, 1) || this.tintedImage(line, 0, 1);
         if (img) ctx.drawImage(img, Math.round(cx - this.tile / 2), Math.round(cy - this.tile / 2), this.tile, this.tile);
+        if (p.gate > 0 && p.requirement > 0 && !this.isGateOpen(p)) {
+          ctx.fillStyle = 'rgba(0,0,0,0.72)';
+          ctx.beginPath();
+          ctx.arc(cx, cy, this.tile * 0.34, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(255,255,255,0.95)';
+          ctx.font = `${Math.max(8, this.tile * 0.32)}px BabaFont,monospace`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(p.requirement), cx, cy + 1);
+        }
       }
 
       for (const n of data.nodes) {
