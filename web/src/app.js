@@ -955,9 +955,9 @@ end
       this.callLua('worldinit');
       const parentForTree = this.findParentMap(world, level);
       if (parentForTree) {
-        this.lua.doStringSync(`leveltree = {${JSON.stringify(parentForTree)}, ${JSON.stringify(level)}}`);
+        this.lua.doStringSync(`leveltree = {${JSON.stringify(parentForTree)}, ${JSON.stringify(level)}}; leveltree_id = {0, 0}`);
       } else {
-        this.lua.doStringSync(`leveltree = {${JSON.stringify(level)}}`);
+        this.lua.doStringSync(`leveltree = {${JSON.stringify(level)}}; leveltree_id = {0}`);
       }
       this.callLua('clearunits');
       this.callLua('__import_level_changes');
