@@ -678,13 +678,30 @@ function __active_rules()
   local seen = {}
   for _,f in ipairs(features or {}) do
     local r = f[1]
+    local conds = f[2] or {}
     local tags = f[4] or {}
     local isbase = false
     for _,t in ipairs(tags) do
       if t == "base" then isbase = true break end
     end
     if r and not isbase and r[1] and r[2] and r[3] then
-      local s = string.upper(tostring(r[1]) .. " " .. tostring(r[2]) .. " " .. tostring(r[3]))
+      local cparts = {}
+      for _,c in ipairs(conds) do
+        local cname = c[1]
+        local cparams = c[2] or {}
+        if cname then
+          if #cparams > 0 then
+            table.insert(cparts, tostring(cname) .. " " .. table.concat(cparams, " AND "))
+          else
+            table.insert(cparts, tostring(cname))
+          end
+        end
+      end
+      local lhs = tostring(r[1])
+      if #cparts > 0 then
+        lhs = lhs .. " " .. table.concat(cparts, " AND ")
+      end
+      local s = string.upper(lhs .. " " .. tostring(r[2]) .. " " .. tostring(r[3]))
       if not seen[s] then
         seen[s] = true
         table.insert(out, s)
@@ -1987,6 +2004,7 @@ end
 
       const isPathVisible = (p) => {
         if (p.gate > 0) return p.style !== 0;
+        if (p.style !== 0) return true;
         const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
         const seen = new Set([`${p.x},${p.y}`]);
         const q = [[p.x, p.y]];
@@ -2016,6 +2034,16 @@ end
           if (gimg) {
             ctx.drawImage(gimg, Math.round(cx - this.tile / 2), Math.round(cy - this.tile / 2), this.tile, this.tile);
           }
+          const badgeR = Math.max(6, this.tile * 0.28);
+          ctx.fillStyle = 'rgba(10, 12, 20, 0.85)';
+          ctx.beginPath();
+          ctx.arc(cx, cy + this.tile * 0.22, badgeR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `bold ${Math.max(8, Math.round(this.tile * 0.34))}px BabaFont,monospace`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(p.requirement), cx, cy + this.tile * 0.22 + 1);
           continue;
         }
         let dir = 0;
@@ -2096,6 +2124,15 @@ end
       const heading = targetName || this.levelMeta(this.world, this.level).name || 'map';
       ctx.fillText(heading.toUpperCase(), 14, 6);
 
+      const required = Number(this.levelMeta(this.world, this.level).unlockcount) || 0;
+      if (required > 0) {
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'top';
+        ctx.font = 'bold 16px BabaFont,monospace';
+        ctx.fillStyle = 'rgba(255,255,255,.96)';
+        ctx.fillText(`${this.clearedCount(this.level)}/${required}`, this.canvas.width - 72, 8);
+      }
+
       this.drawProgressCounters(ctx);
     }
 
@@ -2136,15 +2173,22 @@ end
           if (raw) rules = String(raw).split('\n').filter(Boolean);
         } catch (_) {}
         if (rules.length) {
-          const rulesY = startY + this.pauseItems.length * (btnH + gap) + 32;
+          const rulesY = startY + this.pauseItems.length * (btnH + gap) + 28;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'top';
           ctx.fillStyle = '#ffffff';
           ctx.font = 'bold 15px BabaFont,monospace';
           ctx.fillText('RULES:', cx, rulesY);
-          const shown = rules.slice(0, 7);
-          for (let i = 0; i < shown.length; i++) {
-            ctx.fillText(shown[i], cx, rulesY + 22 + i * 19);
+          const maxRows = 7;
+          const cols = Math.min(3, Math.ceil(rules.length / maxRows));
+          const rowsPerCol = Math.ceil(rules.length / cols);
+          const colW = cols === 1 ? 0 : (cols === 2 ? 320 : 265);
+          ctx.font = cols > 1 ? 'bold 13px BabaFont,monospace' : 'bold 15px BabaFont,monospace';
+          for (let i = 0; i < rules.length; i++) {
+            const col = Math.floor(i / rowsPerCol);
+            const row = i % rowsPerCol;
+            const rx = cx + (col - (cols - 1) / 2) * colW;
+            ctx.fillText(rules[i], rx, rulesY + 22 + row * 18);
           }
         }
       }
@@ -2172,6 +2216,76 @@ end
         ctx.font = '12px BabaFont,monospace';
         ctx.fillText('PRESS ENTER OR SPACE TO CONTINUE', cx, this.canvas.height - 54);
       }
+    }
+
+    titleButtons() {
+      const cx = this.canvas.width / 2;
+      const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === this.world) || { label: this.world.toUpperCase() };
+      return [
+        { id: 'continue', label: 'CONTINUE PLAYING', x: cx - 130, y: 248, w: 260, h: 32, color: '#ffffff' },
+        { id: 'start', label: 'START THE GAME', x: cx - 286, y: 296, w: 260, h: 32, color: '#f2d974' },
+        { id: 'world', label: `WORLD: ${worldInfo.label}`, x: cx + 26, y: 296, w: 260, h: 32, color: '#f2a654' },
+        { id: 'music', label: `MUSIC: ${this.musicEnabled ? 'ON' : 'OFF'}`, x: cx - 130, y: 336, w: 260, h: 32, color: '#ffffff' },
+      ];
+    }
+
+    activateTitleButton(id) {
+      if (id === 'continue') {
+        this.dismissTitle();
+      } else if (id === 'start') {
+        const meta = this.worldMeta(this.world);
+        const startLevel = meta.firstlevel || meta.start || Object.keys(this.bundle.levels[this.world] || {})[0];
+        this.dismissTitle();
+        if (startLevel && this.bundle.levels[this.world]?.[startLevel]) {
+          this.previousPuzzle = null;
+          this.mapCursor = null;
+          this.bootLevel(this.world, startLevel).catch((err) => this.reportLuaError(err, 'start game'));
+        }
+      } else if (id === 'world') {
+        const idx = PLAYABLE_WORLDS.findIndex((w) => w.id === this.world);
+        const nextWorld = PLAYABLE_WORLDS[(idx + 1) % PLAYABLE_WORLDS.length];
+        const meta = this.worldMeta(nextWorld.id);
+        const startLevel = meta.firstlevel || meta.start || Object.keys(this.bundle.levels[nextWorld.id] || {})[0];
+        if (startLevel && this.bundle.levels[nextWorld.id]?.[startLevel]) {
+          this.previousPuzzle = null;
+          this.mapCursor = null;
+          this.bootLevel(nextWorld.id, startLevel).catch((err) => this.reportLuaError(err, 'switch world'));
+        }
+      } else if (id === 'music') {
+        this.toggleMusic();
+      }
+    }
+
+    handleTitleKey(action) {
+      const btns = this.titleButtons();
+      const idx = this.titleIndex || 0;
+      if (action === 'up' || action === 'left') {
+        this.titleIndex = (idx - 1 + btns.length) % btns.length;
+      } else if (action === 'down' || action === 'right') {
+        this.titleIndex = (idx + 1) % btns.length;
+      } else if (action === 'confirm' || action === 'idle') {
+        this.activateTitleButton(btns[idx]?.id || 'continue');
+      }
+    }
+
+    handleTitleClick(clientX, clientY) {
+      const rect = this.canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) {
+        this.dismissTitle();
+        return;
+      }
+      const x = ((clientX - rect.left) / rect.width) * this.canvas.width;
+      const y = ((clientY - rect.top) / rect.height) * this.canvas.height;
+      const btns = this.titleButtons();
+      for (let i = 0; i < btns.length; i++) {
+        const b = btns[i];
+        if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+          this.titleIndex = i;
+          this.activateTitleButton(b.id);
+          return;
+        }
+      }
+      this.dismissTitle();
     }
 
     renderTitle(ctx) {
@@ -2219,8 +2333,14 @@ end
       ctx.restore();
 
       const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === this.world) || { label: this.world.toUpperCase() };
-      // Continue Playing primary button + Slot 1 badge
-      this.drawBabaButton(ctx, cx - 130, 248, 260, 32, 'CONTINUE PLAYING', true, '#ffffff');
+      const btns = this.titleButtons();
+      const activeIdx = this.titleIndex || 0;
+      for (let i = 0; i < btns.length; i++) {
+        const b = btns[i];
+        this.drawBabaButton(ctx, b.x, b.y, b.w, b.h, b.label, i === activeIdx, b.color);
+      }
+
+      // Slot 1 badge on right of Continue Playing
       ctx.fillStyle = '#22365e';
       ctx.fillRect(cx + 146, 238, 268, 52);
       ctx.strokeStyle = '#587bb5';
@@ -2240,12 +2360,6 @@ end
       ctx.fillText(worldInfo.label, cx + 300, 255);
       ctx.fillStyle = '#7bb4f2';
       ctx.fillText('SLOT 1', cx + 300, 275);
-
-      // Secondary menu buttons matching native layout
-      this.drawBabaButton(ctx, cx - 286, 296, 260, 32, 'START THE GAME', false, '#f2d974');
-      this.drawBabaButton(ctx, cx + 26, 296, 260, 32, 'PLAY LEVELS', false, '#f2a654');
-      this.drawBabaButton(ctx, cx - 286, 334, 260, 32, `MUSIC: ${this.musicEnabled ? 'ON' : 'OFF'}`, false, '#ffffff');
-      this.drawBabaButton(ctx, cx + 26, 334, 260, 32, 'PRESS ANY KEY', false, '#ffffff');
 
       ctx.textAlign = 'left';
       ctx.textBaseline = 'bottom';
@@ -2500,9 +2614,9 @@ end
         P: 'pause',
       };
 
-      canvas.addEventListener('pointerdown', () => {
+      canvas.addEventListener('pointerdown', (e) => {
         if (rt.titleVisible) {
-          rt.dismissTitle();
+          rt.handleTitleClick(e.clientX, e.clientY);
         } else {
           rt.canvas.focus();
           rt.resumeMusicIfReady();
@@ -2515,7 +2629,12 @@ end
         if (rt.titleVisible) {
           if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Tab'].includes(e.key)) return;
           e.preventDefault();
-          rt.dismissTitle();
+          const titleAction = keymap[e.key];
+          if (titleAction && ['up', 'down', 'left', 'right', 'confirm', 'idle'].includes(titleAction)) {
+            rt.handleTitleKey(titleAction);
+          } else {
+            rt.dismissTitle();
+          }
           return;
         }
         const action = keymap[e.key];
