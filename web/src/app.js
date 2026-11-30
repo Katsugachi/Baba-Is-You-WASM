@@ -2952,7 +2952,9 @@ end
           if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Tab'].includes(e.key)) return;
           e.preventDefault();
           const titleAction = keymap[e.key];
-          if (titleAction && ['up', 'down', 'left', 'right', 'confirm', 'idle'].includes(titleAction)) {
+          if (rt.endingOverlay) {
+            rt.endingOverlay = null;
+          } else if (titleAction && ['up', 'down', 'left', 'right', 'confirm', 'idle', 'pause'].includes(titleAction)) {
             rt.handleTitleKey(titleAction);
           } else {
             rt.dismissTitle();
