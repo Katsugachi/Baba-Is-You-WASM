@@ -652,9 +652,9 @@
     luaBootstraps() {
       return `
 function __has_playable_you()
-  local y1 = findfeature(nil, "is", "you")
+  local y1 = getunitswitheffect("you", true)
   if (y1 ~= nil) and (#y1 > 0) then return true end
-  local y2 = findfeature(nil, "is", "you2")
+  local y2 = getunitswitheffect("you2", true)
   if (y2 ~= nil) and (#y2 > 0) then return true end
   return false
 end
