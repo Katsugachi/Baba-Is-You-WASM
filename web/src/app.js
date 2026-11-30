@@ -181,6 +181,7 @@
       this.pauseOpen = false;
       this.pauseIndex = 0;
       this.pauseItems = [];
+      this.endingOverlay = null;
 
       const prefs = readStorageJson(SETTINGS_KEY, {});
       this.musicEnabled = prefs.musicEnabled !== false;
@@ -429,10 +430,10 @@
         },
         MF_win: () => R.queueEvent('win'),
         MF_restart: (immediate) => R.queueEvent(immediate ? 'restart_instant' : 'restart'),
-        MF_end: () => R.queueEvent('win'),
-        MF_end_single: () => R.queueEvent('win'),
-        MF_done_single: () => R.queueEvent('win'),
-        MF_allisdone: () => R.queueEvent('win'),
+        MF_end: () => R.queueEvent('end'),
+        MF_end_single: () => R.queueEvent('end'),
+        MF_done_single: () => R.queueEvent('allisdone'),
+        MF_allisdone: () => R.queueEvent('allisdone'),
         MF_intro: () => {},
         MF_levelconversion: () => R.queueEvent('levelconversion'),
         MF_credits: () => {},
@@ -1552,6 +1553,20 @@ end
             await this.bootLevel(this.world, parent);
           }
         });
+      } else if (ev === 'end' || ev === 'allisdone') {
+        const completed = this.level;
+        this.store.store('save', this.world, completed, '3');
+        if (ev === 'allisdone') this.store.store('save', this.world, 'done', '1');
+        else this.store.store('save', this.world, 'end', '1');
+        const parent = this.findParentMap(this.world, completed) || this.worldMeta(this.world).start;
+        this.previousPuzzle = completed;
+        this.playMusic('ending', 0);
+        const worldLabel = (this.worldMeta(this.world).name || this.world).toUpperCase();
+        this.endingOverlay = {
+          title: ev === 'allisdone' ? 'ALL IS DONE' : 'THE END',
+          subtitle: worldLabel,
+          target: parent && this.bundle.levels[this.world]?.[parent] ? parent : null,
+        };
       } else if (ev === 'win') {
         this.setStatus('level complete');
         this.store.store('save', this.world, this.level, '3');
@@ -1580,6 +1595,18 @@ end
     input(action) {
       if (this.titleVisible || !this.started || this.transitioning || this.events.length) return;
       this.resumeMusicIfReady();
+
+      if (this.endingOverlay) {
+        if (action === 'confirm' || action === 'idle' || action === 'pause') {
+          const target = this.endingOverlay.target;
+          this.endingOverlay = null;
+          if (target) {
+            this.visualTransition(() => this.bootLevel(this.world, target))
+              .catch((err) => this.reportLuaError(err, 'ending return'));
+          }
+        }
+        return;
+      }
 
       if (this.pauseOpen) {
         this.handlePauseInput(action);
@@ -1962,6 +1989,30 @@ end
       ctx.fillText('ARROWS/WASD MOVE   Z UNDO   R RESTART   SPACE WAIT   ESC MENU', cx, this.canvas.height - 26);
     }
 
+    renderEnding(ctx) {
+      if (!this.endingOverlay) return;
+      ctx.fillStyle = '#08080c';
+      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+      const cx = this.canvas.width / 2;
+      const accent = this.paletteColor(4, 1);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = `rgb(${accent[0] | 0},${accent[1] | 0},${accent[2] | 0})`;
+      ctx.font = '30px BabaFont,monospace';
+      ctx.fillText(this.endingOverlay.title, cx, 178);
+      ctx.fillStyle = 'rgba(255,255,255,0.88)';
+      ctx.font = '16px BabaFont,monospace';
+      ctx.fillText(this.endingOverlay.subtitle, cx, 232);
+      ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      ctx.font = '13px BabaFont,monospace';
+      ctx.fillText('BABA IS YOU BY ARVI TEIKARI (HEMPULI)', cx, 286);
+      if (Math.floor(this.tick / 30) % 2 === 0) {
+        ctx.fillStyle = 'rgba(255,255,255,0.75)';
+        ctx.font = '12px BabaFont,monospace';
+        ctx.fillText('PRESS ENTER OR SPACE TO CONTINUE', cx, this.canvas.height - 54);
+      }
+    }
+
     renderTitle(ctx) {
       if (!this.titleVisible) return;
       ctx.fillStyle = '#000';
@@ -2048,6 +2099,7 @@ end
 
       ctx.restore();
       this.renderPauseMenu(ctx);
+      this.renderEnding(ctx);
       this.renderTransition(ctx);
       this.renderTitle(ctx);
     }
