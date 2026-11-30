@@ -193,6 +193,7 @@
       this.titleVisible = true;
 
       this.pauseOpen = false;
+      this.pauseSubmenu = null;
       this.pauseIndex = 0;
       this.pauseItems = [];
       this.endingOverlay = null;
@@ -1509,23 +1510,29 @@ end
     }
 
     rebuildPauseMenu() {
-      const items = [{ id: 'resume', label: 'RESUME' }];
-      if (!this.mapMode) {
-        items.push({ id: 'restart', label: 'RESTART LEVEL' });
-        const parent = this.findParentMap(this.world, this.level) || this.worldMeta(this.world).start;
-        if (parent && parent !== this.level && this.bundle.levels[this.world]?.[parent]) {
-          items.push({ id: 'map', label: 'RETURN TO MAP', target: parent });
-        }
+      const items = [];
+      if (this.pauseSubmenu === 'settings') {
+        const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === this.world) || { id: this.world, label: this.world.toUpperCase() };
+        items.push({ id: 'world', label: `WORLD: ${worldInfo.label}` });
+        items.push({ id: 'music', label: `MUSIC: ${this.musicEnabled ? 'ON' : 'OFF'}` });
+        items.push({ id: 'back', label: 'RETURN' });
       } else {
-        const parent = this.findParentMap(this.world, this.level);
-        if (parent && this.bundle.levels[this.world]?.[parent]) {
-          items.push({ id: 'map', label: 'PARENT MAP', target: parent });
+        items.push({ id: 'resume', label: 'RESUME' });
+        if (!this.mapMode) {
+          const parent = this.findParentMap(this.world, this.level) || this.worldMeta(this.world).start;
+          if (parent && parent !== this.level && this.bundle.levels[this.world]?.[parent]) {
+            items.push({ id: 'map', label: 'RETURN TO MAP', target: parent });
+          }
+          items.push({ id: 'restart', label: 'RESTART' });
+        } else {
+          const parent = this.findParentMap(this.world, this.level);
+          if (parent && this.bundle.levels[this.world]?.[parent]) {
+            items.push({ id: 'map', label: 'PARENT MAP', target: parent });
+          }
         }
+        items.push({ id: 'settings', label: 'SETTINGS' });
+        items.push({ id: 'menu', label: 'RETURN TO MENU' });
       }
-      const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === this.world) || { id: this.world, label: this.world.toUpperCase() };
-      items.push({ id: 'world', label: `WORLD: ${worldInfo.label}` });
-      items.push({ id: 'music', label: `MUSIC: ${this.musicEnabled ? 'ON' : 'OFF'}` });
-      items.push({ id: 'menu', label: 'RETURN TO MENU' });
       this.pauseItems = items;
       this.pauseIndex = clamp(this.pauseIndex, 0, Math.max(0, items.length - 1));
     }
@@ -1534,6 +1541,7 @@ end
       if (this.titleVisible || !this.started || this.transitioning) return;
       this.pauseOpen = !this.pauseOpen;
       if (this.pauseOpen) {
+        this.pauseSubmenu = null;
         this.pauseIndex = 0;
         this.rebuildPauseMenu();
       }
@@ -1544,11 +1552,22 @@ end
       if (!item) return;
       if (item.id === 'resume') {
         this.pauseOpen = false;
+        this.pauseSubmenu = null;
+      } else if (item.id === 'settings') {
+        this.pauseSubmenu = 'settings';
+        this.pauseIndex = 0;
+        this.rebuildPauseMenu();
+      } else if (item.id === 'back') {
+        this.pauseSubmenu = null;
+        this.pauseIndex = 0;
+        this.rebuildPauseMenu();
       } else if (item.id === 'restart') {
         this.pauseOpen = false;
+        this.pauseSubmenu = null;
         this.bootLevel(this.world, this.level).catch((err) => this.reportLuaError(err, 'restart'));
       } else if (item.id === 'map' && item.target) {
         this.pauseOpen = false;
+        this.pauseSubmenu = null;
         this.previousPuzzle = this.level;
         this.visualTransition(() => this.bootLevel(this.world, item.target))
           .catch((err) => this.reportLuaError(err, 'return to map'));
@@ -1559,6 +1578,7 @@ end
         const startLevel = meta.firstlevel || meta.start || Object.keys(this.bundle.levels[nextWorld.id] || {})[0];
         if (startLevel && this.bundle.levels[nextWorld.id]?.[startLevel]) {
           this.pauseOpen = false;
+          this.pauseSubmenu = null;
           this.previousPuzzle = null;
           this.mapCursor = null;
           this.visualTransition(() => this.bootLevel(nextWorld.id, startLevel))
@@ -1568,6 +1588,7 @@ end
         this.toggleMusic();
       } else if (item.id === 'menu') {
         this.pauseOpen = false;
+        this.pauseSubmenu = null;
         this.titleVisible = true;
       }
     }
@@ -2134,10 +2155,15 @@ end
       ctx.restore();
     }
 
-    drawBabaButton(ctx, x, y, w, h, label, selected, accentColor = '#ffffff') {
-      ctx.fillStyle = selected ? '#2a4370' : '#1b2b4d';
+    drawBabaButton(ctx, x, y, w, h, label, selected, accentColor = '#ffffff', style = 'title') {
+      const isPause = style === 'pause';
+      ctx.fillStyle = isPause
+        ? (selected ? '#385c7a' : '#2b475e')
+        : (selected ? '#2c376e' : '#202850');
       ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = selected ? '#9ec2f0' : '#4d6ea8';
+      ctx.strokeStyle = isPause
+        ? (selected ? '#8bc6f2' : '#5f9dd1')
+        : (selected ? '#788ce0' : '#4759b1');
       ctx.lineWidth = 2;
       ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
       this.drawBitmapText(ctx, label, x + w / 2, y + h / 2, 1, accentColor, 'center', 'middle', 1);
@@ -2146,7 +2172,7 @@ end
         const baba = this.getImage(`${DATA_ROOT}Sprites/baba_0_${frame}.png`);
         if (baba) {
           ctx.imageSmoothingEnabled = false;
-          ctx.drawImage(baba, Math.round(x - 28), Math.round(y + (h - 22) / 2), 22, 22);
+          ctx.drawImage(baba, Math.round(x - 26), Math.round(y + (h - 20) / 2), 20, 20);
         }
       }
     }
@@ -2288,25 +2314,25 @@ end
 
       this.drawProgressCounters(ctx);
 
-      const btnW = 240;
-      const btnH = 26;
-      const gap = 4;
-      const startY = 58;
+      const btnW = 238;
+      const btnH = 22;
+      const gap = 2;
+      const startY = 61;
       for (let i = 0; i < this.pauseItems.length; i++) {
         const item = this.pauseItems[i];
-        const extraGap = item.id === 'menu' ? 10 : 0;
+        const extraGap = item.id === 'menu' ? 12 : 0;
         const y = startY + i * (btnH + gap) + extraGap;
-        this.drawBabaButton(ctx, cx - btnW / 2, y, btnW, btnH, item.label, i === this.pauseIndex);
+        this.drawBabaButton(ctx, cx - btnW / 2, y, btnW, btnH, item.label, i === this.pauseIndex, '#ffffff', 'pause');
       }
 
-      if (!this.mapMode && this.lua) {
+      if (!this.mapMode && this.lua && !this.pauseSubmenu) {
         let rules = [];
         try {
           const raw = this.lua.doStringSync('return __active_rules()');
           if (raw) rules = String(raw).split('\n').filter(Boolean);
         } catch (_) {}
         if (rules.length) {
-          const rulesY = startY + this.pauseItems.length * (btnH + gap) + 22;
+          const rulesY = startY + this.pauseItems.length * (btnH + gap) + 26;
           this.drawBitmapText(ctx, 'RULES:', cx, rulesY, 1, '#ffffff', 'center', 'top', 1);
           const maxRows = 7;
           const cols = Math.min(3, Math.ceil(rules.length / maxRows));
@@ -2316,7 +2342,7 @@ end
             const col = Math.floor(i / rowsPerCol);
             const row = i % rowsPerCol;
             const rx = cx + (col - (cols - 1) / 2) * colW;
-            this.drawBitmapText(ctx, rules[i], rx, rulesY + 22 + row * 19, 1, '#ffffff', 'center', 'top', 1);
+            this.drawBitmapText(ctx, rules[i], rx, rulesY + 20 + row * 17, 1, '#ffffff', 'center', 'top', 1);
           }
         }
       }
@@ -2342,14 +2368,16 @@ end
     }
 
     titleButtons() {
-      const cx = this.canvas.width / 2;
       const wId = this.selectedTitleWorld();
       const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === wId) || { label: wId.toUpperCase() };
       return [
-        { id: 'continue', label: 'CONTINUE PLAYING', x: cx - 130, y: 248, w: 260, h: 32, color: '#ffffff' },
-        { id: 'start', label: 'START THE GAME', x: cx - 286, y: 296, w: 260, h: 32, color: '#f2d974' },
-        { id: 'world', label: `WORLD: ${worldInfo.label}`, x: cx + 26, y: 296, w: 260, h: 32, color: '#f2a654' },
-        { id: 'music', label: `MUSIC: ${this.musicEnabled ? 'ON' : 'OFF'}`, x: cx - 130, y: 336, w: 260, h: 32, color: '#ffffff' },
+        { id: 'continue', label: 'CONTINUE PLAYING', x: 296, y: 247, w: 262, h: 34, color: '#ffffff' },
+        { id: 'start', label: 'START THE GAME', x: 140, y: 295, w: 262, h: 34, color: '#ffffff' },
+        { id: 'world', label: 'PLAY LEVELS', x: 452, y: 295, w: 262, h: 34, color: '#ffffff' },
+        { id: 'world_pick', label: `WORLD: ${worldInfo.label}`, x: 140, y: 331, w: 262, h: 34, color: '#ffffff' },
+        { id: 'music', label: `SETTINGS: MUSIC ${this.musicEnabled ? 'ON' : 'OFF'}`, x: 452, y: 331, w: 262, h: 34, color: '#ffffff' },
+        { id: 'credits', label: 'CREDITS', x: 140, y: 367, w: 262, h: 34, color: '#ffffff' },
+        { id: 'reset_info', label: 'BABA IS YOU WASM', x: 452, y: 367, w: 262, h: 34, color: '#ffffff' },
       ];
     }
 
@@ -2375,12 +2403,17 @@ end
           this.mapCursor = null;
           this.bootLevel(targetWorld, startLevel).catch((err) => this.reportLuaError(err, 'start game'));
         }
-      } else if (id === 'world') {
+      } else if (id === 'world' || id === 'world_pick') {
         const idx = PLAYABLE_WORLDS.findIndex((w) => w.id === targetWorld);
         const nextWorld = PLAYABLE_WORLDS[(idx + 1) % PLAYABLE_WORLDS.length];
         this.titleWorld = nextWorld.id;
       } else if (id === 'music') {
         this.toggleMusic();
+      } else if (id === 'credits') {
+        this.dismissTitle();
+        this.endingOverlay = { title: 'BABA IS YOU', subtitle: 'CREATED BY ARVI TEIKARI (HEMPULI)' };
+      } else if (id === 'reset_info') {
+        this.dismissTitle();
       }
     }
 
@@ -2481,22 +2514,22 @@ end
         this.drawBabaButton(ctx, b.x, b.y, b.w, b.h, b.label, i === activeIdx, b.color);
       }
 
-      // Slot 1 badge on right of Continue Playing
-      ctx.fillStyle = '#1b2b4d';
-      ctx.fillRect(cx + 146, 238, 268, 52);
-      ctx.strokeStyle = '#4d6ea8';
+      // Slot 1 badge on right of Continue Playing (exact .exe rect 572,237,270,54)
+      ctx.fillStyle = '#202850';
+      ctx.fillRect(572, 237, 270, 54);
+      ctx.strokeStyle = '#4759b1';
       ctx.lineWidth = 2;
-      ctx.strokeRect(cx + 147, 239, 266, 50);
+      ctx.strokeRect(573, 238, 268, 52);
       const frame = (Math.floor(this.tick / 12) % 3) + 1;
       const baba = this.getImage(`${DATA_ROOT}Sprites/baba_0_${frame}.png`);
       if (baba) {
         ctx.fillStyle = '#08080c';
-        ctx.fillRect(cx + 158, 247, 36, 34);
+        ctx.fillRect(584, 246, 36, 36);
         ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(baba, cx + 165, 253, 22, 22);
+        ctx.drawImage(baba, 591, 253, 22, 22);
       }
-      this.drawBitmapText(ctx, worldInfo.label, cx + 300, 254, 1, '#ffffff', 'center', 'middle', 1);
-      this.drawBitmapText(ctx, 'SLOT 1', cx + 300, 275, 1, '#7bb4f2', 'center', 'middle', 1);
+      this.drawBitmapText(ctx, worldInfo.label, 732, 253, 1, '#ffffff', 'center', 'middle', 1);
+      this.drawBitmapText(ctx, 'SLOT 1', 732, 274, 1, '#6d83db', 'center', 'middle', 1);
 
       this.drawBitmapText(ctx, 'VERSION 481D', 10, this.canvas.height - 4, 1, '#ffffff', 'left', 'bottom', 1);
     }
