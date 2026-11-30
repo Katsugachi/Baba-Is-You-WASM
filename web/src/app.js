@@ -434,7 +434,7 @@
         MF_done_single: () => R.queueEvent('win'),
         MF_allisdone: () => R.queueEvent('win'),
         MF_intro: () => {},
-        MF_levelconversion: () => {},
+        MF_levelconversion: () => R.queueEvent('levelconversion'),
         MF_credits: () => {},
 
         MF_animframe: (id, frame) => { const o = R.obj(id); if (o) o.frame = frame; },
@@ -785,9 +785,12 @@ end
       for (const name of names) this.system[name] = this.makeSystemObject(name);
 
       const { generaldata: gd, generaldata2: gd2, generaldata3: gd3, generaldata4: gd4, generaldata5: gd5, spritedata: sd } = this.system;
+      const parent = this.findParentMap(this.world, this.level) || '';
       gd.values[2] = 0;
       gd.values[8] = 1;
       gd.strings[1] = this.world;
+      gd.strings[2] = this.level;
+      gd.strings[4] = parent;
       gd.strings[8] = this.world;
       gd.strings[7] = 'en';
       gd.strings[5] = 'wasm';
@@ -941,6 +944,12 @@ end
         s.editor4.fixed, s.editor_selector.fixed, s.editor_placer.fixed, true
       );
       this.callLua('worldinit');
+      const parentForTree = this.findParentMap(world, level);
+      if (parentForTree) {
+        this.lua.doStringSync(`leveltree = {${JSON.stringify(parentForTree)}, ${JSON.stringify(level)}}`);
+      } else {
+        this.lua.doStringSync(`leveltree = {${JSON.stringify(level)}}`);
+      }
       this.callLua('clearunits');
       this.callLua('__import_level_changes');
       this.callLua('handleobjectchanges');
@@ -982,7 +991,31 @@ end
 
       this.mapData = this.readMapData();
       this.mapMode = !!this.mapData;
-      if (this.mapMode) this.refreshMapUnlocks();
+      if (this.mapMode) {
+        if (this.mapData.convertedNodes?.length) {
+          for (const conv of this.mapData.convertedNodes) {
+            for (const mat of conv.mats) {
+              const cls = this.bundle.nameToClass?.[mat];
+              if (!cls) continue;
+              const o = this.makeObject(cls);
+              o.values[0] = 1;
+              o.values[3] = conv.x;
+              o.values[4] = conv.y;
+              o.values[5] = 3;
+              o.values[20] = -1;
+              o.x = this.xoffset + (conv.x + 0.5) * this.tile;
+              o.y = this.yoffset + (conv.y + 0.5) * this.tile;
+              o.positioned = true;
+              o.direction = 24;
+              this.callLua('addunit', o.fixed, false, true);
+            }
+          }
+          this.callLua('setunitmap');
+          this.callLua('dynamictiling');
+          this.callLua('code');
+        }
+        this.refreshMapUnlocks();
+      }
 
       const ldfile = this.store.files[`Data/Worlds/${world}/${level}.ld`] || {};
       this.specials = [];
@@ -1023,14 +1056,31 @@ end
       return this.store.files[`Data/Worlds/${world}/world_data.txt`]?.general || {};
     }
 
+    readSavedLevelConversions(world, mapLevel) {
+      const group = this.store.saveData[`${world}_${mapLevel}_convert`];
+      const map = new Map();
+      if (!group) return map;
+      const count = Number(group.converts) || 0;
+      for (let i = 0; i < count; i++) {
+        const raw = String(group[String(i)] || '');
+        const parts = raw.split(',').filter((x) => x.length > 0);
+        if (parts.length >= 2) {
+          map.set(parts[0], parts.slice(1));
+        }
+      }
+      return map;
+    }
+
     readMapData() {
       const meta = this.levelMeta(this.world, this.level);
       if (Number(meta.leveltype) !== 1 || (Number(meta.levels) || 0) === 0) return null;
 
       const ld = this.store.files[`Data/Worlds/${this.world}/${this.level}.ld`] || {};
       const read = (sec, i, key) => ld[sec]?.[`${i}${key}`];
+      const conversions = this.readSavedLevelConversions(this.world, this.level);
       const data = {
         nodes: [],
+        convertedNodes: [],
         paths: [],
         selector: [Number(meta.selectorX) || 1, Number(meta.selectorY) || 1],
       };
@@ -1039,11 +1089,18 @@ end
       for (let i = 0; i < levelsCount; i++) {
         const file = read('levels', i, 'file');
         if (!file) continue;
+        const x = Number(read('levels', i, 'X')) || 0;
+        const y = Number(read('levels', i, 'Y')) || 0;
+        const convMats = conversions.get(file);
+        if (convMats && !convMats.includes('level')) {
+          data.convertedNodes.push({ file, x, y, mats: convMats });
+          continue;
+        }
         data.nodes.push({
           file,
           name: String(read('levels', i, 'name') || ''),
-          x: Number(read('levels', i, 'X')) || 0,
-          y: Number(read('levels', i, 'Y')) || 0,
+          x,
+          y,
           state: Number(read('levels', i, 'state')) || 0,
           number: Number(read('levels', i, 'number')) || 0,
           style: Number(read('levels', i, 'style')) || 0,
@@ -1478,6 +1535,15 @@ end
         await this.bootLevel(this.world, this.level);
       } else if (ev === 'restart') {
         await this.visualTransition(() => this.bootLevel(this.world, this.level));
+      } else if (ev === 'levelconversion') {
+        const converted = this.level;
+        const parent = this.findParentMap(this.world, converted) || this.worldMeta(this.world).start;
+        this.previousPuzzle = converted;
+        await this.visualTransition(async () => {
+          if (parent && this.bundle.levels[this.world]?.[parent]) {
+            await this.bootLevel(this.world, parent);
+          }
+        });
       } else if (ev === 'win') {
         this.setStatus('level complete');
         this.store.store('save', this.world, this.level, '3');
