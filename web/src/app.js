@@ -200,7 +200,6 @@
 
       this.tilemap = this.makeTilemap(35, 20);
       this.parentMapCache = {};
-      this.visitedMaps = new Set();
       this.mapData = null;
       this.mapMode = false;
       this.mapCursor = null;
@@ -1006,7 +1005,7 @@ end
       this.mapData = this.readMapData();
       this.mapMode = !!this.mapData;
       if (this.mapMode) {
-        this.visitedMaps.add(`${world}/${level}`);
+        this.store.store('save', `${world}_visited`, level, '1');
         if (this.mapData.convertedNodes?.length) {
           for (const conv of this.mapData.convertedNodes) {
             for (const mat of conv.mats) {
@@ -1261,7 +1260,7 @@ end
       if (customParent && customParent !== level && this.bundle.levels[world]?.[customParent]) {
         if (level !== rootMap) return customParent;
         const unlocked = this.completion(customParent) > 0
-          || this.visitedMaps.has(`${world}/${customParent}`)
+          || Number(this.store.saveData[`${world}_visited`]?.[customParent] || 0) > 0
           || this.previousPuzzle === customParent;
         return unlocked ? customParent : null;
       }
