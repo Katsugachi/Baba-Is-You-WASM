@@ -673,6 +673,27 @@ function __has_playable_you()
   return false
 end
 
+function __active_rules()
+  local out = {}
+  local seen = {}
+  for _,f in ipairs(features or {}) do
+    local r = f[1]
+    local tags = f[4] or {}
+    local isbase = false
+    for _,t in ipairs(tags) do
+      if t == "base" then isbase = true break end
+    end
+    if r and not isbase and r[1] and r[2] and r[3] then
+      local s = string.upper(tostring(r[1]) .. " " .. tostring(r[2]) .. " " .. tostring(r[3]))
+      if not seen[s] then
+        seen[s] = true
+        table.insert(out, s)
+      end
+    end
+  end
+  return table.concat(out, "\\n")
+end
+
 function __import_level_changes()
   local changelists = tonumber(MF_read("level","tiles","changed_count")) or 1
   changelists = math.max(changelists, 1)
@@ -1419,6 +1440,7 @@ end
       const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === this.world) || { id: this.world, label: this.world.toUpperCase() };
       items.push({ id: 'world', label: `WORLD: ${worldInfo.label}` });
       items.push({ id: 'music', label: `MUSIC: ${this.musicEnabled ? 'ON' : 'OFF'}` });
+      items.push({ id: 'menu', label: 'RETURN TO MENU' });
       this.pauseItems = items;
       this.pauseIndex = clamp(this.pauseIndex, 0, Math.max(0, items.length - 1));
     }
@@ -1459,6 +1481,9 @@ end
         }
       } else if (item.id === 'music') {
         this.toggleMusic();
+      } else if (item.id === 'menu') {
+        this.pauseOpen = false;
+        this.titleVisible = true;
       }
     }
 
@@ -1904,14 +1929,95 @@ end
       ctx.drawImage(sprite, Math.round(cx - size / 2), Math.round(cy - size / 2), size, size);
     }
 
+    drawProgressCounters(ctx) {
+      const spores = this.totalWorldClears();
+      const blossoms = this.totalAreaClears();
+      const xRight = this.canvas.width - 14;
+      ctx.save();
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 16px BabaFont,monospace';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(String(spores), xRight - 24, 18);
+      ctx.fillText(String(blossoms), xRight - 24, 44);
+      // Spore / dandelion icon
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(xRight - 10, 14, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(xRight - 10, 19);
+      ctx.quadraticCurveTo(xRight - 11, 24, xRight - 15, 27);
+      ctx.stroke();
+      // Blossom / flower icon
+      const flower = this.getImage(`${DATA_ROOT}Sprites/flower_0_${(Math.floor(this.tick / 12) % 3) + 1}.png`);
+      if (flower) {
+        ctx.drawImage(flower, xRight - 22, 32, 22, 22);
+      } else {
+        ctx.beginPath();
+        ctx.arc(xRight - 10, 44, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    drawBabaButton(ctx, x, y, w, h, label, selected, accentColor = '#ffffff') {
+      ctx.fillStyle = selected ? '#2d4b7a' : '#22365e';
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = selected ? '#9ec2f0' : '#587bb5';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+      ctx.fillStyle = accentColor;
+      ctx.font = 'bold 15px BabaFont,monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+      if (selected) {
+        const frame = (Math.floor(this.tick / 12) % 3) + 1;
+        const baba = this.getImage(`${DATA_ROOT}Sprites/baba_0_${frame}.png`);
+        if (baba) ctx.drawImage(baba, Math.round(x - 28), Math.round(y + (h - 22) / 2), 22, 22);
+      }
+    }
+
     renderMapOverlay(ctx) {
       const data = this.mapData;
       if (!data) return;
 
+      const isPathVisible = (p) => {
+        if (p.gate > 0) return p.style !== 0;
+        const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        const seen = new Set([`${p.x},${p.y}`]);
+        const q = [[p.x, p.y]];
+        let h = 0;
+        while (h < q.length) {
+          const [cx, cy] = q[h++];
+          for (const [dx, dy] of dirs) {
+            const key = `${cx + dx},${cy + dy}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const node = data.nodeAt.get(key);
+            if (node && this.completion(node.file) >= 3) return true;
+            const np = data.pathAt.get(key);
+            if (np && this.isGateOpen(np)) q.push([cx + dx, cy + dy]);
+          }
+        }
+        return false;
+      };
+
       for (const p of data.paths) {
-        if (p.style === 0) continue;
+        if (!isPathVisible(p)) continue;
         const cx = this.xoffset + (p.x + 0.5) * this.tile;
         const cy = this.yoffset + (p.y + 0.5) * this.tile;
+        if (p.gate > 0 && p.requirement > 0 && !this.isGateOpen(p)) {
+          const gateObj = { sprite: 'gate', root: true, colour: [2, 2], values: { 2: -1, 5: 0, 9: 0 }, direction: 0, frame: 0, className: 'gate' };
+          const gimg = this.tintedImage(gateObj, 0, (Math.floor(this.tick / 12) % 3) + 1) || this.tintedImage(gateObj, 0, 1);
+          if (gimg) {
+            ctx.drawImage(gimg, Math.round(cx - this.tile / 2), Math.round(cy - this.tile / 2), this.tile, this.tile);
+          }
+          continue;
+        }
         let dir = 0;
         if (data.pathSet.has(`${p.x + 1},${p.y}`) || data.nodeAt.has(`${p.x + 1},${p.y}`)) dir += 1;
         if (data.pathSet.has(`${p.x},${p.y - 1}`) || data.nodeAt.has(`${p.x},${p.y - 1}`)) dir += 2;
@@ -1920,17 +2026,6 @@ end
         const line = { sprite: 'line', root: true, colour: [0, 3], values: { 2: 1, 5: dir, 9: 0 }, direction: dir, frame: 0, className: 'line' };
         const img = this.tintedImage(line, dir, 1) || this.tintedImage(line, 0, 1);
         if (img) ctx.drawImage(img, Math.round(cx - this.tile / 2), Math.round(cy - this.tile / 2), this.tile, this.tile);
-        if (p.gate > 0 && p.requirement > 0 && !this.isGateOpen(p)) {
-          ctx.fillStyle = 'rgba(0,0,0,0.72)';
-          ctx.beginPath();
-          ctx.arc(cx, cy, this.tile * 0.34, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = 'rgba(255,255,255,0.95)';
-          ctx.font = `${Math.max(8, this.tile * 0.32)}px BabaFont,monospace`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(String(p.requirement), cx, cy + 1);
-        }
       }
 
       for (const n of data.nodes) {
@@ -1940,17 +2035,47 @@ end
         const cx = this.xoffset + (n.x + 0.5) * this.tile;
         const cy = this.yoffset + (n.y + 0.5) * this.tile;
         const nc = this.paletteColor(...(done ? n.clearcolour : n.colour));
-        const size = this.tile * 0.48;
-        ctx.fillStyle = `rgb(${nc[0] | 0},${nc[1] | 0},${nc[2] | 0})`;
-        ctx.beginPath();
-        ctx.roundRect(cx - size / 2, cy - size / 2, size, size, Math.max(2, this.tile / 8));
-        ctx.fill();
-        if (unlocked && n.number > 0) {
-          ctx.fillStyle = 'rgba(255,255,255,.95)';
-          ctx.font = `${Math.max(7, this.tile * 0.32)}px BabaFont,monospace`;
+        const rgb = `rgb(${nc[0] | 0},${nc[1] | 0},${nc[2] | 0})`;
+        const targetMeta = this.levelMeta(this.world, n.file);
+        const isArea = Number(targetMeta.leveltype) === 1 || n.style === 2;
+        const size = this.tile * 0.78;
+        const r = Math.max(3, this.tile * 0.16);
+
+        if (isArea) {
+          ctx.fillStyle = 'rgba(14, 14, 22, 0.78)';
+          ctx.strokeStyle = rgb;
+          ctx.lineWidth = Math.max(2, this.tile * 0.11);
+          ctx.beginPath();
+          ctx.roundRect(cx - size / 2, cy - size / 2, size, size, r);
+          ctx.fill();
+          ctx.stroke();
+          if (unlocked && !done) {
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(cx, cy, Math.max(2.5, this.tile * 0.14), 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else {
+          const label = n.number < 10 ? String(n.number).padStart(2, '0') : String(n.number);
+          if (done) {
+            ctx.fillStyle = 'rgba(20, 26, 42, 0.9)';
+            ctx.strokeStyle = rgb;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.roundRect(cx - size / 2, cy - size / 2, size, size, r);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = rgb;
+          } else {
+            ctx.fillStyle = 'rgba(10, 12, 20, 0.78)';
+            ctx.beginPath();
+            ctx.roundRect(cx - size * 0.48, cy - size * 0.44, size * 0.96, size * 0.88, r);
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+          }
+          ctx.font = `bold ${Math.max(10, Math.round(this.tile * 0.56))}px BabaFont,monospace`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          const label = n.number < 10 ? String(n.number).padStart(2, '0') : n.number.toString(16).toUpperCase();
           ctx.fillText(label, cx, cy + 1);
         }
       }
@@ -1962,50 +2087,67 @@ end
         this.drawMapCursor(ctx, cx, cy);
       }
 
-      ctx.fillStyle = 'rgba(255,255,255,.95)';
-      ctx.font = '14px BabaFont,monospace';
+      ctx.fillStyle = 'rgba(255,255,255,.96)';
+      ctx.font = 'bold 16px BabaFont,monospace';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       const titleNode = curNode || data.nodes.find((n) => n.x === data.selector[0] && n.y === data.selector[1]);
-      ctx.fillText((titleNode?.name || 'map').toUpperCase(), 13, 10);
+      const targetName = titleNode ? (this.levelMeta(this.world, titleNode.file).name || titleNode.name || '') : '';
+      const heading = targetName || this.levelMeta(this.world, this.level).name || 'map';
+      ctx.fillText(heading.toUpperCase(), 14, 6);
 
-      const required = Number(this.levelMeta(this.world, this.level).unlockcount) || 0;
-      if (required > 0) {
-        ctx.textAlign = 'right';
-        ctx.fillText(`${this.clearedCount(this.level)}/${required}`, this.canvas.width - 18, 10);
-      }
+      this.drawProgressCounters(ctx);
     }
 
     renderPauseMenu(ctx) {
       if (!this.pauseOpen) return;
-      ctx.fillStyle = 'rgba(8, 8, 12, 0.78)';
+      ctx.fillStyle = 'rgba(10, 12, 18, 0.84)';
       ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
 
       const cx = this.canvas.width / 2;
       const meta = this.levelMeta(this.world, this.level);
-      const heading = (meta.name || this.level).toUpperCase();
+      const levelNum = /^(\d+)level$/.exec(this.level);
+      const rawName = (meta.name || this.level).toUpperCase();
+      const heading = (!this.mapMode && levelNum) ? `LEVEL ${levelNum[1]}: ${rawName}` : rawName;
 
       ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
+      ctx.textBaseline = 'top';
       ctx.fillStyle = '#ffffff';
-      ctx.font = '20px BabaFont,monospace';
-      ctx.fillText(heading, cx, 118);
+      ctx.font = 'bold 17px BabaFont,monospace';
+      ctx.fillText(heading, cx, 8);
 
-      const accent = this.paletteColor(4, 1);
-      const startY = 188;
-      const rowH = 38;
+      this.drawProgressCounters(ctx);
+
+      const btnW = 240;
+      const btnH = 26;
+      const gap = 4;
+      const startY = 58;
       for (let i = 0; i < this.pauseItems.length; i++) {
         const item = this.pauseItems[i];
-        const y = startY + i * rowH;
-        const selected = i === this.pauseIndex;
-        ctx.font = '15px BabaFont,monospace';
-        ctx.fillStyle = selected ? `rgb(${accent[0] | 0},${accent[1] | 0},${accent[2] | 0})` : 'rgba(255,255,255,0.78)';
-        ctx.fillText(selected ? `> ${item.label} <` : item.label, cx, y);
+        const extraGap = item.id === 'menu' ? 10 : 0;
+        const y = startY + i * (btnH + gap) + extraGap;
+        this.drawBabaButton(ctx, cx - btnW / 2, y, btnW, btnH, item.label, i === this.pauseIndex);
       }
 
-      ctx.fillStyle = 'rgba(255,255,255,0.45)';
-      ctx.font = '11px BabaFont,monospace';
-      ctx.fillText('ARROWS/WASD MOVE   Z UNDO   R RESTART   SPACE WAIT   ESC MENU', cx, this.canvas.height - 26);
+      if (!this.mapMode && this.lua) {
+        let rules = [];
+        try {
+          const raw = this.lua.doStringSync('return __active_rules()');
+          if (raw) rules = String(raw).split('\n').filter(Boolean);
+        } catch (_) {}
+        if (rules.length) {
+          const rulesY = startY + this.pauseItems.length * (btnH + gap) + 32;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 15px BabaFont,monospace';
+          ctx.fillText('RULES:', cx, rulesY);
+          const shown = rules.slice(0, 7);
+          for (let i = 0; i < shown.length; i++) {
+            ctx.fillText(shown[i], cx, rulesY + 22 + i * 19);
+          }
+        }
+      }
     }
 
     renderEnding(ctx) {
@@ -2034,22 +2176,82 @@ end
 
     renderTitle(ctx) {
       if (!this.titleVisible) return;
-      ctx.fillStyle = '#000';
+      ctx.fillStyle = '#08080c';
       ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-      const title = this.getImage('web/assets/title.png');
-      if (title) {
-        const scale = Math.min(1, (this.canvas.width - 48) / title.width);
-        const w = title.width * scale;
-        const h = title.height * scale;
-        ctx.drawImage(title, (this.canvas.width - w) / 2, 24, w, h);
+
+      // Subtle dark maze background matching Baba Is You main menu
+      const wall = this.getImage(`${DATA_ROOT}Sprites/wall_0_1.png`);
+      const hedge = this.getImage(`${DATA_ROOT}Sprites/hedge_0_1.png`);
+      if (wall || hedge) {
+        ctx.save();
+        ctx.globalAlpha = 0.24;
+        const step = 48;
+        for (let gy = 0; gy < 10; gy++) {
+          for (let gx = 0; gx < 18; gx++) {
+            const hash = (gx * 37 + gy * 17) % 11;
+            if (wall && (hash === 0 || hash === 3)) ctx.drawImage(wall, gx * step, gy * step, 24, 24);
+            else if (hedge && hash === 7) ctx.drawImage(hedge, gx * step + 12, gy * step + 8, 24, 24);
+          }
+        }
+        ctx.restore();
       }
-      const press = this.getImage('web/assets/press_any_key.png');
-      if (press && Math.floor(this.tick / 30) % 2 === 0) {
-        const scale = Math.min(1, (this.canvas.width / press.width) * 0.42);
-        const w = press.width * scale;
-        const h = press.height * scale;
-        ctx.drawImage(press, (this.canvas.width - w) / 2, this.canvas.height - h - 32, w, h);
+
+      const cx = this.canvas.width / 2;
+      // Hand-styled BABA IS YOU title logo matching the native menu
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 80px BabaFont,monospace';
+      ctx.fillStyle = '#d9396a';
+      ctx.fillText('BABA', cx - 156, 128);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText('IS', cx + 10, 128);
+      ctx.fillStyle = '#d9396a';
+      ctx.fillText('YOU', cx + 158, 128);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([14, 10]);
+      ctx.beginPath();
+      ctx.moveTo(cx - 200, 196);
+      ctx.lineTo(cx + 200, 196);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === this.world) || { label: this.world.toUpperCase() };
+      // Continue Playing primary button + Slot 1 badge
+      this.drawBabaButton(ctx, cx - 130, 248, 260, 32, 'CONTINUE PLAYING', true, '#ffffff');
+      ctx.fillStyle = '#22365e';
+      ctx.fillRect(cx + 146, 238, 268, 52);
+      ctx.strokeStyle = '#587bb5';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(cx + 147, 239, 266, 50);
+      const frame = (Math.floor(this.tick / 12) % 3) + 1;
+      const baba = this.getImage(`${DATA_ROOT}Sprites/baba_0_${frame}.png`);
+      if (baba) {
+        ctx.fillStyle = '#08080c';
+        ctx.fillRect(cx + 158, 247, 36, 34);
+        ctx.drawImage(baba, cx + 165, 253, 22, 22);
       }
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 14px BabaFont,monospace';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(worldInfo.label, cx + 300, 255);
+      ctx.fillStyle = '#7bb4f2';
+      ctx.fillText('SLOT 1', cx + 300, 275);
+
+      // Secondary menu buttons matching native layout
+      this.drawBabaButton(ctx, cx - 286, 296, 260, 32, 'START THE GAME', false, '#f2d974');
+      this.drawBabaButton(ctx, cx + 26, 296, 260, 32, 'PLAY LEVELS', false, '#f2a654');
+      this.drawBabaButton(ctx, cx - 286, 334, 260, 32, `MUSIC: ${this.musicEnabled ? 'ON' : 'OFF'}`, false, '#ffffff');
+      this.drawBabaButton(ctx, cx + 26, 334, 260, 32, 'PRESS ANY KEY', false, '#ffffff');
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 13px BabaFont,monospace';
+      ctx.fillText('VERSION 481D', 10, this.canvas.height - 6);
     }
 
     render() {
