@@ -2410,7 +2410,6 @@ end
       } else if (id === 'music') {
         this.toggleMusic();
       } else if (id === 'credits') {
-        this.dismissTitle();
         this.endingOverlay = { title: 'BABA IS YOU', subtitle: 'CREATED BY ARVI TEIKARI (HEMPULI)' };
       } else if (id === 'reset_info') {
         this.dismissTitle();
@@ -2418,6 +2417,12 @@ end
     }
 
     handleTitleKey(action) {
+      if (this.endingOverlay) {
+        if (action === 'confirm' || action === 'idle' || action === 'pause') {
+          this.endingOverlay = null;
+        }
+        return;
+      }
       const btns = this.titleButtons();
       const idx = this.titleIndex || 0;
       if (action === 'up' || action === 'left') {
@@ -2430,6 +2435,10 @@ end
     }
 
     handleTitleClick(clientX, clientY) {
+      if (this.endingOverlay) {
+        this.endingOverlay = null;
+        return;
+      }
       const rect = this.canvas.getBoundingClientRect();
       if (!rect.width || !rect.height) {
         this.dismissTitle();
@@ -2737,9 +2746,9 @@ end
 
       ctx.restore();
       this.renderPauseMenu(ctx);
-      this.renderEnding(ctx);
       this.renderTransition(ctx);
       this.renderTitle(ctx);
+      this.renderEnding(ctx);
     }
 
     async loadPaletteImage(path) {
