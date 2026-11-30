@@ -167,6 +167,7 @@
       this.xoffset = 0;
       this.yoffset = 0;
       this.tick = 0;
+      this.autoTimer = 0;
       this.events = [];
       this.classSprites = {};
       this.errorCount = 0;
@@ -2039,6 +2040,19 @@ end
 
       const loop = () => {
         this.tick++;
+        if (this.started && !this.titleVisible && !this.pauseOpen && !this.transitioning && !this.mapMode && !this.events.length) {
+          const autoOn = this.system?.generaldata5?.values?.[15] || 0;
+          if (autoOn > 0) {
+            const delay = Math.max(1, Number(this.system?.generaldata5?.values?.[17]) || 10);
+            this.autoTimer++;
+            if (this.autoTimer >= delay) {
+              this.autoTimer = 0;
+              this.callLua('command_auto');
+            }
+          } else {
+            this.autoTimer = 0;
+          }
+        }
         this.handleEvents().catch((err) => this.reportLuaError(err, 'event'));
         this.render();
         requestAnimationFrame(loop);
