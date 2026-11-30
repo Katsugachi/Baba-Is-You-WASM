@@ -650,6 +650,14 @@
 
     luaBootstraps() {
       return `
+function __has_playable_you()
+  local y1 = findfeature(nil, "is", "you")
+  if (y1 ~= nil) and (#y1 > 0) then return true end
+  local y2 = findfeature(nil, "is", "you2")
+  if (y2 ~= nil) and (#y2 > 0) then return true end
+  return false
+end
+
 function __import_level_changes()
   local changelists = tonumber(MF_read("level","tiles","changed_count")) or 1
   changelists = math.max(changelists, 1)
@@ -1441,7 +1449,7 @@ end
         this.pauseIndex = (this.pauseIndex - 1 + this.pauseItems.length) % this.pauseItems.length;
       } else if (action === 'down') {
         this.pauseIndex = (this.pauseIndex + 1) % this.pauseItems.length;
-      } else if (action === 'idle') {
+      } else if (action === 'idle' || action === 'confirm') {
         this.activatePauseItem();
       } else if (action === 'pause') {
         this.pauseOpen = false;
@@ -1582,22 +1590,50 @@ end
         return;
       }
       if (this.mapMode) {
-        if (action === 'idle') this.enterMapCursor();
-        else if (action === 'undo') {
+        const hasPlayableYou = !!this.callLua('__has_playable_you');
+        if (action === 'confirm') {
+          this.enterMapCursor();
+          return;
+        }
+        if (action === 'idle') {
+          if (hasPlayableYou) this.callLua('command', 'idle');
+          else this.enterMapCursor();
+          return;
+        }
+        if (action === 'undo') {
+          if (hasPlayableYou) {
+            this.callLua('undo');
+            const steps = [
+              'doupdate', 'smallclear', 'code',
+              'doupdate', 'code', 'doupdate',
+              'smallclear', 'code', 'findplayer',
+              'effectblock', 'diceblock',
+            ];
+            for (const step of steps) this.callLua(step);
+            return;
+          }
           const parent = this.findParentMap(this.world, this.level);
           if (parent && this.bundle.levels[this.world]?.[parent]) {
             this.previousPuzzle = this.level;
             this.visualTransition(() => this.bootLevel(this.world, parent))
               .catch((err) => this.reportLuaError(err, 'parent map'));
           }
-        } else if (action === 'right' || action === 'up' || action === 'left' || action === 'down') {
+          return;
+        }
+        if (action === 'restart_instant' && hasPlayableYou) {
+          this.callLua('command', 'restart_instant');
+          return;
+        }
+        if (action === 'right' || action === 'up' || action === 'left' || action === 'down') {
+          if (hasPlayableYou) this.callLua('command', action);
           this.moveMapCursor(action);
         }
         return;
       }
 
+      const luaAction = action === 'confirm' ? 'idle' : action;
       try {
-        if (action === 'undo') {
+        if (luaAction === 'undo') {
           this.callLua('undo');
           const steps = [
             'doupdate', 'smallclear', 'code',
@@ -1607,10 +1643,10 @@ end
           ];
           for (const step of steps) this.callLua(step);
         } else {
-          this.callLua('command', action);
+          this.callLua('command', luaAction);
         }
       } catch (err) {
-        this.reportLuaError(err, action);
+        this.reportLuaError(err, luaAction);
       }
     }
 
@@ -2181,7 +2217,7 @@ end
         r: 'restart_instant',
         R: 'restart_instant',
         ' ': 'idle',
-        Enter: 'idle',
+        Enter: 'confirm',
         Escape: 'pause',
         p: 'pause',
         P: 'pause',
