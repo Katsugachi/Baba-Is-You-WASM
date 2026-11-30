@@ -100,14 +100,7 @@
     }
 
     syncSaveFromStorage() {
-      const latest = readStorageJson(SAVE_KEY, {});
-      for (const [grp, entries] of Object.entries(latest)) {
-        if (!entries || typeof entries !== 'object') continue;
-        if (!this.saveData[grp]) this.saveData[grp] = {};
-        for (const [key, val] of Object.entries(entries)) {
-          this.saveData[grp][key] = val;
-        }
-      }
+      this.saveData = readStorageJson(SAVE_KEY, {});
     }
 
     store(kind, group, item, value) {
