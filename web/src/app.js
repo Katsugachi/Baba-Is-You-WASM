@@ -2403,7 +2403,16 @@ end
           this.mapCursor = null;
           this.bootLevel(targetWorld, startLevel).catch((err) => this.reportLuaError(err, 'start game'));
         }
-      } else if (id === 'world' || id === 'world_pick') {
+      } else if (id === 'world') {
+        const meta = this.worldMeta(targetWorld);
+        const mapLevel = meta.start || meta.firstlevel || Object.keys(this.bundle.levels[targetWorld] || {})[0];
+        this.dismissTitle();
+        if (mapLevel && this.bundle.levels[targetWorld]?.[mapLevel]) {
+          this.previousPuzzle = null;
+          this.mapCursor = null;
+          this.bootLevel(targetWorld, mapLevel).catch((err) => this.reportLuaError(err, 'play levels'));
+        }
+      } else if (id === 'world_pick') {
         const idx = PLAYABLE_WORLDS.findIndex((w) => w.id === targetWorld);
         const nextWorld = PLAYABLE_WORLDS[(idx + 1) % PLAYABLE_WORLDS.length];
         this.titleWorld = nextWorld.id;
