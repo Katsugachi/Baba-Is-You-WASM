@@ -1,0 +1,104 @@
+"""Extract required UI images from Base Files/Assets.dat (Chowdren archive)."""
+
+import os
+import struct
+import zlib
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+ASSETS_DAT = os.path.join(REPO_ROOT, 'Base Files', 'Assets.dat')
+OUT_DIR = os.path.join(REPO_ROOT, 'web', 'assets')
+
+TARGETS = {
+    'transition_blob.png': 1,
+    'press_any_key.png': 585,
+    'title.png': 1824,
+}
+
+
+def lz4_decompress_block(src):
+    out = bytearray()
+    i = 0
+    n = len(src)
+    while i < n:
+        token = src[i]
+        i += 1
+        lit = token >> 4
+        if lit == 15:
+            while i < n:
+                b = src[i]
+                i += 1
+                lit += b
+                if b != 255:
+                    break
+        out.extend(src[i:i + lit])
+        i += lit
+        if i >= n:
+            break
+        off = src[i] | (src[i + 1] << 8)
+        i += 2
+        mlen = (token & 15) + 4
+        if (token & 15) == 15:
+            while i < n:
+                b = src[i]
+                i += 1
+                mlen += b
+                if b != 255:
+                    break
+        start = len(out) - off
+        for k in range(mlen):
+            out.append(out[start + k])
+    return bytes(out)
+
+
+def decode_chowdren_image(blob):
+    w, h = struct.unpack_from('<hh', blob, 0)
+    total_comp = struct.unpack_from('<I', blob, 13)[0]
+    pos = 17
+    end = 17 + total_comp
+    out = bytearray()
+    while pos < end and pos + 4 <= len(blob):
+        blen = struct.unpack_from('<I', blob, pos)[0]
+        pos += 4
+        out.extend(lz4_decompress_block(blob[pos:pos + blen]))
+        pos += blen
+    if len(out) != w * h * 4:
+        raise ValueError(f'decoded size {len(out)} != expected {w * h * 4}')
+    return w, h, bytes(out)
+
+
+def png_chunk(tag, payload):
+    crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+    return struct.pack('>I', len(payload)) + tag + payload + struct.pack('>I', crc)
+
+
+def encode_rgba_png(w, h, rgba):
+    stride = w * 4
+    rows = bytearray()
+    for y in range(h):
+        rows.append(0)
+        rows.extend(rgba[y * stride:(y + 1) * stride])
+    ihdr = struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)
+    idat = zlib.compress(bytes(rows), 9)
+    return (
+        b'\x89PNG\r\n\x1a\n'
+        + png_chunk(b'IHDR', ihdr)
+        + png_chunk(b'IDAT', idat)
+        + png_chunk(b'IEND', b'')
+    )
+
+
+def main():
+    with open(ASSETS_DAT, 'rb') as fh:
+        data = fh.read()
+    os.makedirs(OUT_DIR, exist_ok=True)
+    for filename, index in TARGETS.items():
+        off, length = struct.unpack_from('<II', data, index * 8)
+        w, h, rgba = decode_chowdren_image(data[off:off + length])
+        out_path = os.path.join(OUT_DIR, filename)
+        with open(out_path, 'wb') as out:
+            out.write(encode_rgba_png(w, h, rgba))
+        print(f'Extracted {filename} ({w}x{h}) from Assets.dat[{index}]')
+
+
+if __name__ == '__main__':
+    main()
