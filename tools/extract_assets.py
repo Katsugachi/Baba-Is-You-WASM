@@ -12,7 +12,21 @@ TARGETS = {
     'transition_blob.png': 1,
     'press_any_key.png': 585,
     'title.png': 1824,
+    'title_bg_0.png': 988,
+    'title_bg_1.png': 989,
+    'title_bg_2.png': 990,
 }
+
+# Exact 36x120 tall hand-drawn BABA IS YOU title logo letters (7 letters x 3 wiggle frames)
+TITLE_LOGO_LETTERS = [
+    ('B', [77, 114, 3086]),
+    ('A', [211, 582, 3088]),
+    ('I', [803, 902, 3087]),
+    ('S', [906, 908, 3089]),
+    ('Y', [583, 592, 595]),
+    ('O', [596, 597, 605]),
+    ('U', [608, 609, 610]),
+]
 
 # Exact 8x24 hand-drawn Baba Is You bitmap font glyphs in Base Files/Assets.dat
 FONT_GLYPHS = [
@@ -130,6 +144,26 @@ def main():
     with open(font_path, 'wb') as out:
         out.write(encode_rgba_png(strip_w, gh, bytes(strip)))
     print(f'Extracted baba_font.png ({strip_w}x{gh}, {len(FONT_GLYPHS)} glyphs)')
+
+    # Pack 36x120 hand-drawn BABA IS YOU title logo letters (7 cols x 3 animation rows)
+    lw, lh = 36, 120
+    logo_w = lw * len(TITLE_LOGO_LETTERS)
+    logo_h = lh * 3
+    logo = bytearray(logo_w * logo_h * 4)
+    for col, (ch, frames) in enumerate(TITLE_LOGO_LETTERS):
+        for row, index in enumerate(frames):
+            off, length = struct.unpack_from('<II', data, index * 8)
+            w, h, rgba = decode_chowdren_image(data[off:off + length])
+            if (w, h) != (lw, lh):
+                raise ValueError(f'Title letter {ch!r} ({index}) has unexpected size {w}x{h}')
+            for y in range(lh):
+                src_row = y * lw * 4
+                dst_row = ((row * lh + y) * logo_w + col * lw) * 4
+                logo[dst_row:dst_row + lw * 4] = rgba[src_row:src_row + lw * 4]
+    logo_path = os.path.join(OUT_DIR, 'title_logo.png')
+    with open(logo_path, 'wb') as out:
+        out.write(encode_rgba_png(logo_w, logo_h, bytes(logo)))
+    print(f'Extracted title_logo.png ({logo_w}x{logo_h}, {len(TITLE_LOGO_LETTERS)} letters x 3 frames)')
 
 
 if __name__ == '__main__':

@@ -1967,6 +1967,25 @@ end
       return c;
     }
 
+    tintedLogo(color = '#ffffff') {
+      const img = this.getImage('./web/assets/title_logo.png');
+      if (!img) return null;
+      const key = `logo:${color}`;
+      const cached = this.fontCache.get(key);
+      if (cached) return cached;
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const g = c.getContext('2d');
+      g.imageSmoothingEnabled = false;
+      g.drawImage(img, 0, 0);
+      g.globalCompositeOperation = 'source-in';
+      g.fillStyle = color;
+      g.fillRect(0, 0, c.width, c.height);
+      this.fontCache.set(key, c);
+      return c;
+    }
+
     drawBitmapText(ctx, text, x, y, scale = 1, color = '#ffffff', align = 'left', baseline = 'top', spacing = 1) {
       const str = String(text ?? '').toUpperCase();
       if (!str) return;
@@ -2054,17 +2073,10 @@ end
             const img = this.tintedImage(arrow, dirs[base], 1);
             if (img) ctx.drawImage(img, cx - rh * 0.62, cy - rh * 0.62, rh * 1.24, rh * 1.24);
           } else {
-            const keytext = { undo: 'Z', pause: 'P', restart: 'R', confirm: 'ENTER' }[base] || '';
+            const keytext = { undo: 'Z', pause: 'P', restart: 'R', confirm: 'ENTER', idle: 'SPACE', wait: 'SPACE' }[base] || '';
             if (keytext) {
-              const s = Math.max(0.55, (this.tile / 24) * (keytext.length > 1 ? 0.55 : 0.9));
-              this.drawBitmapText(ctx, keytext, cx, cy, s, '#ffffff', 'center', 'middle', 1);
-            } else if (wide) {
-              ctx.strokeStyle = 'rgba(255,255,255,.92)';
-              ctx.lineWidth = Math.max(1, this.tile / 18);
-              ctx.beginPath();
-              ctx.moveTo(cx - rw * 0.62, cy + rh * 0.25);
-              ctx.lineTo(cx + rw * 0.62, cy + rh * 0.25);
-              ctx.stroke();
+              const s = keytext.length > 1 ? 1 : 1;
+              this.drawBitmapText(ctx, keytext, cx, cy, s, '#ffffff', 'center', 'middle', keytext.length > 1 ? 0 : 1);
             }
           }
         }
@@ -2072,7 +2084,7 @@ end
         const cx = this.xoffset + ((group.minx + group.maxx + 1) / 2) * this.tile;
         const y = this.yoffset + (group.maxy + 1) * this.tile + this.tile * 0.25;
         if (group.family === 'menu') {
-          this.drawBitmapText(ctx, 'PAUSE', cx, y + this.tile * 0.48, 0.95, '#ffffff', 'center', 'middle', 1);
+          this.drawBitmapText(ctx, 'PAUSE', cx, y + this.tile * 0.48, 1, '#ffffff', 'center', 'middle', 1);
         } else {
           const label = { sprite: `button_${group.family}`, root: false, colour: [0, 3], values: { 2: 0, 5: 0, 9: 0 }, direction: 0, frame: 0, className: 'button' };
           const img = this.tintedImage(label, 0, frame);
@@ -2123,12 +2135,12 @@ end
     }
 
     drawBabaButton(ctx, x, y, w, h, label, selected, accentColor = '#ffffff') {
-      ctx.fillStyle = selected ? '#2d4b7a' : '#22365e';
+      ctx.fillStyle = selected ? '#2a4370' : '#1b2b4d';
       ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = selected ? '#9ec2f0' : '#587bb5';
+      ctx.strokeStyle = selected ? '#9ec2f0' : '#4d6ea8';
       ctx.lineWidth = 2;
       ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
-      this.drawBitmapText(ctx, label, x + w / 2, y + h / 2, 0.95, accentColor, 'center', 'middle', 1);
+      this.drawBitmapText(ctx, label, x + w / 2, y + h / 2, 1, accentColor, 'center', 'middle', 1);
       if (selected) {
         const frame = (Math.floor(this.tick / 12) % 3) + 1;
         const baba = this.getImage(`${DATA_ROOT}Sprites/baba_0_${frame}.png`);
@@ -2272,7 +2284,7 @@ end
       const rawName = (meta.name || this.level).toUpperCase();
       const heading = (!this.mapMode && levelNum) ? `LEVEL ${levelNum[1]}: ${rawName}` : rawName;
 
-      this.drawBitmapText(ctx, heading, cx, 6, 1.05, '#ffffff', 'center', 'top', 1);
+      this.drawBitmapText(ctx, heading, cx, 6, 1, '#ffffff', 'center', 'top', 1);
 
       this.drawProgressCounters(ctx);
 
@@ -2294,18 +2306,17 @@ end
           if (raw) rules = String(raw).split('\n').filter(Boolean);
         } catch (_) {}
         if (rules.length) {
-          const rulesY = startY + this.pauseItems.length * (btnH + gap) + 26;
-          this.drawBitmapText(ctx, 'RULES:', cx, rulesY, 0.95, '#ffffff', 'center', 'top', 1);
+          const rulesY = startY + this.pauseItems.length * (btnH + gap) + 22;
+          this.drawBitmapText(ctx, 'RULES:', cx, rulesY, 1, '#ffffff', 'center', 'top', 1);
           const maxRows = 7;
           const cols = Math.min(3, Math.ceil(rules.length / maxRows));
           const rowsPerCol = Math.ceil(rules.length / cols);
           const colW = cols === 1 ? 0 : (cols === 2 ? 320 : 265);
-          const rScale = cols > 1 ? 0.8 : 0.95;
           for (let i = 0; i < rules.length; i++) {
             const col = Math.floor(i / rowsPerCol);
             const row = i % rowsPerCol;
             const rx = cx + (col - (cols - 1) / 2) * colW;
-            this.drawBitmapText(ctx, rules[i], rx, rulesY + 24 + row * 20, rScale, '#ffffff', 'center', 'top', 1);
+            this.drawBitmapText(ctx, rules[i], rx, rulesY + 22 + row * 19, 1, '#ffffff', 'center', 'top', 1);
           }
         }
       }
@@ -2318,11 +2329,11 @@ end
       const cx = this.canvas.width / 2;
       const accent = this.paletteColor(4, 1);
       const accentHex = `rgb(${accent[0] | 0},${accent[1] | 0},${accent[2] | 0})`;
-      this.drawBitmapText(ctx, this.endingOverlay.title, cx, 168, 2.0, accentHex, 'center', 'middle', 2);
-      this.drawBitmapText(ctx, this.endingOverlay.subtitle, cx, 232, 1.05, '#e8e8ee', 'center', 'middle', 1);
-      this.drawBitmapText(ctx, 'BABA IS YOU BY ARVI TEIKARI (HEMPULI)', cx, 286, 0.85, '#9ca4b8', 'center', 'middle', 1);
+      this.drawBitmapText(ctx, this.endingOverlay.title, cx, 168, 2, accentHex, 'center', 'middle', 2);
+      this.drawBitmapText(ctx, this.endingOverlay.subtitle, cx, 232, 1, '#e8e8ee', 'center', 'middle', 1);
+      this.drawBitmapText(ctx, 'BABA IS YOU BY ARVI TEIKARI (HEMPULI)', cx, 286, 1, '#9ca4b8', 'center', 'middle', 1);
       if (Math.floor(this.tick / 30) % 2 === 0) {
-        this.drawBitmapText(ctx, 'PRESS ENTER OR SPACE TO CONTINUE', cx, this.canvas.height - 54, 0.85, '#cfd6e6', 'center', 'middle', 1);
+        this.drawBitmapText(ctx, 'PRESS ENTER OR SPACE TO CONTINUE', cx, this.canvas.height - 54, 1, '#cfd6e6', 'center', 'middle', 1);
       }
     }
 
@@ -2410,36 +2421,56 @@ end
       ctx.fillStyle = '#08080c';
       ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
 
-      // Subtle dark maze background matching Baba Is You main menu
-      const wall = this.getImage(`${DATA_ROOT}Sprites/wall_0_1.png`);
-      const hedge = this.getImage(`${DATA_ROOT}Sprites/hedge_0_1.png`);
-      if (wall || hedge) {
+      // Authentic 3-frame animated title maze background from Assets.dat[988..990]
+      const bgFrame = Math.floor(this.tick / 14) % 3;
+      const bgImg = this.getImage(`./web/assets/title_bg_${bgFrame}.png`);
+      if (bgImg) {
         ctx.save();
-        ctx.globalAlpha = 0.24;
-        const step = 48;
-        for (let gy = 0; gy < 10; gy++) {
-          for (let gx = 0; gx < 18; gx++) {
-            const hash = (gx * 37 + gy * 17) % 11;
-            if (wall && (hash === 0 || hash === 3)) ctx.drawImage(wall, gx * step, gy * step, 24, 24);
-            else if (hedge && hash === 7) ctx.drawImage(hedge, gx * step + 12, gy * step + 8, 24, 24);
-          }
-        }
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(bgImg, 0, 0, this.canvas.width, this.canvas.height);
+        ctx.fillStyle = 'rgba(8, 8, 12, 0.25)';
+        ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
         ctx.restore();
       }
 
       const cx = this.canvas.width / 2;
-      // Authentic hand-drawn BABA IS YOU bitmap font title logo
-      this.drawBitmapText(ctx, 'BABA', cx - 156, 124, 5.2, '#d9396a', 'center', 'middle', 1);
-      this.drawBitmapText(ctx, 'IS', cx + 10, 124, 5.2, '#ffffff', 'center', 'middle', 1);
-      this.drawBitmapText(ctx, 'YOU', cx + 158, 124, 5.2, '#d9396a', 'center', 'middle', 1);
+      // Authentic 36x120 tall hand-drawn BABA IS YOU title logo letters from Assets.dat
+      const pinkLogo = this.tintedLogo('#d9396a');
+      const whiteLogo = this.tintedLogo('#ffffff');
+      const logoMap = { B: 0, A: 1, I: 2, S: 3, Y: 4, O: 5, U: 6 };
+      if (pinkLogo && whiteLogo) {
+        const letters = [
+          ['B', -180, true], ['A', -144, true], ['B', -108, true], ['A', -72, true],
+          ['I', -12, false], ['S', 22, false],
+          ['Y', 84, true], ['O', 120, true], ['U', 156, true],
+        ];
+        const baseFrame = Math.floor(this.tick / 12) % 3;
+        ctx.imageSmoothingEnabled = false;
+        for (let i = 0; i < letters.length; i++) {
+          const [ch, dx, isPink] = letters[i];
+          const col = logoMap[ch];
+          const row = (baseFrame + i) % 3;
+          const sheet = isPink ? pinkLogo : whiteLogo;
+          ctx.drawImage(sheet, col * 36, row * 120, 36, 120, Math.round(cx + dx), 48, 36, 120);
+        }
+      } else {
+        this.drawBitmapText(ctx, 'BABA IS YOU', cx, 108, 2, '#d9396a', 'center', 'middle', 2);
+      }
+
+      // Wavy hand-drawn underline beneath the BABA IS YOU logo
+      ctx.save();
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 4;
-      ctx.setLineDash([14, 10]);
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(cx - 200, 198);
-      ctx.lineTo(cx + 200, 198);
+      const wavePhase = (Math.floor(this.tick / 12) % 3) * 1.1;
+      for (let x = cx - 196; x <= cx + 196; x += 6) {
+        const y = 178 + Math.sin((x - cx) * 0.14 + wavePhase) * 2.5;
+        if (x === cx - 196) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
       ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.restore();
 
       const wId = this.selectedTitleWorld();
       const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === wId) || { label: wId.toUpperCase() };
@@ -2451,9 +2482,9 @@ end
       }
 
       // Slot 1 badge on right of Continue Playing
-      ctx.fillStyle = '#22365e';
+      ctx.fillStyle = '#1b2b4d';
       ctx.fillRect(cx + 146, 238, 268, 52);
-      ctx.strokeStyle = '#587bb5';
+      ctx.strokeStyle = '#4d6ea8';
       ctx.lineWidth = 2;
       ctx.strokeRect(cx + 147, 239, 266, 50);
       const frame = (Math.floor(this.tick / 12) % 3) + 1;
@@ -2464,10 +2495,10 @@ end
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(baba, cx + 165, 253, 22, 22);
       }
-      this.drawBitmapText(ctx, worldInfo.label, cx + 300, 254, 0.9, '#ffffff', 'center', 'middle', 1);
-      this.drawBitmapText(ctx, 'SLOT 1', cx + 300, 275, 0.85, '#7bb4f2', 'center', 'middle', 1);
+      this.drawBitmapText(ctx, worldInfo.label, cx + 300, 254, 1, '#ffffff', 'center', 'middle', 1);
+      this.drawBitmapText(ctx, 'SLOT 1', cx + 300, 275, 1, '#7bb4f2', 'center', 'middle', 1);
 
-      this.drawBitmapText(ctx, 'VERSION 481D', 10, this.canvas.height - 4, 0.85, '#ffffff', 'left', 'bottom', 1);
+      this.drawBitmapText(ctx, 'VERSION 481D', 10, this.canvas.height - 4, 1, '#ffffff', 'left', 'bottom', 1);
     }
 
     drawTrapezoidSprite(ctx, img, x, y, w, h, shaderStr) {
@@ -2602,10 +2633,6 @@ end
         ctx.globalAlpha = 1;
       }
 
-      // Compact top-left 3D compass/mode indicator
-      const dirs = ['E', 'N', 'W', 'S'];
-      const dirLabel = dirs[((Math.round(this.visionTargetDir) % 4) + 4) % 4];
-      this.drawBitmapText(ctx, `3D ${dirLabel}`, 12, 8, 0.85, 'rgba(255,255,255,0.65)', 'left', 'top', 1);
       return true;
     }
 
