@@ -1143,19 +1143,36 @@ end
       if (Object.prototype.hasOwnProperty.call(this.parentMapCache, cacheKey)) {
         return this.parentMapCache[cacheKey];
       }
-      let found = null;
-      for (const candidate of Object.keys(this.bundle.levels[world] || {})) {
-        if (candidate === level) continue;
-        const meta = this.store.files[`Data/Worlds/${world}/${candidate}.ld`];
-        if (Number(meta?.general?.leveltype) !== 1) continue;
+      const rootMap = this.worldMeta(world).start || '';
+      if (level === rootMap) {
+        this.parentMapCache[cacheKey] = null;
+        return null;
+      }
+      const customParent = this.levelMeta(world, level).customparent || '';
+      if (customParent && customParent !== level && this.bundle.levels[world]?.[customParent]) {
+        this.parentMapCache[cacheKey] = customParent;
+        return customParent;
+      }
+      const hasChild = (mapFile, target) => {
+        const meta = this.store.files[`Data/Worlds/${world}/${mapFile}.ld`];
+        if (Number(meta?.general?.leveltype) !== 1) return false;
         const count = Number(meta.general.levels) || 0;
         for (let i = 0; i < count; i++) {
-          if (meta.levels?.[`${i}file`] === level) {
+          if (meta.levels?.[`${i}file`] === target) return true;
+        }
+        return false;
+      };
+      let found = null;
+      if (rootMap && hasChild(rootMap, level)) {
+        found = rootMap;
+      } else {
+        for (const candidate of Object.keys(this.bundle.levels[world] || {})) {
+          if (candidate === level) continue;
+          if (hasChild(candidate, level)) {
             found = candidate;
             break;
           }
         }
-        if (found) break;
       }
       this.parentMapCache[cacheKey] = found;
       return found;
