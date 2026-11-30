@@ -603,6 +603,11 @@
 
         MF_closevision: () => {
           R.visionActive = false;
+          const staleWalls = [];
+          for (const o of R.objects.values()) {
+            if (!o.system && !o.dead && o.values[0] === 4) staleWalls.push(o.fixed);
+          }
+          for (const f of staleWalls) R.removeObject(f);
         },
         MF_setupvision: () => {
           R.visionActive = true;
