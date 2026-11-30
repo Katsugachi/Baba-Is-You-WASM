@@ -2218,9 +2218,14 @@ end
       }
     }
 
+    selectedTitleWorld() {
+      return this.titleWorld || this.world;
+    }
+
     titleButtons() {
       const cx = this.canvas.width / 2;
-      const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === this.world) || { label: this.world.toUpperCase() };
+      const wId = this.selectedTitleWorld();
+      const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === wId) || { label: wId.toUpperCase() };
       return [
         { id: 'continue', label: 'CONTINUE PLAYING', x: cx - 130, y: 248, w: 260, h: 32, color: '#ffffff' },
         { id: 'start', label: 'START THE GAME', x: cx - 286, y: 296, w: 260, h: 32, color: '#f2d974' },
@@ -2230,27 +2235,31 @@ end
     }
 
     activateTitleButton(id) {
+      const targetWorld = this.selectedTitleWorld();
       if (id === 'continue') {
         this.dismissTitle();
+        if (targetWorld !== this.world) {
+          const meta = this.worldMeta(targetWorld);
+          const startLevel = meta.firstlevel || meta.start || Object.keys(this.bundle.levels[targetWorld] || {})[0];
+          if (startLevel && this.bundle.levels[targetWorld]?.[startLevel]) {
+            this.previousPuzzle = null;
+            this.mapCursor = null;
+            this.bootLevel(targetWorld, startLevel).catch((err) => this.reportLuaError(err, 'switch world'));
+          }
+        }
       } else if (id === 'start') {
-        const meta = this.worldMeta(this.world);
-        const startLevel = meta.firstlevel || meta.start || Object.keys(this.bundle.levels[this.world] || {})[0];
+        const meta = this.worldMeta(targetWorld);
+        const startLevel = meta.firstlevel || meta.start || Object.keys(this.bundle.levels[targetWorld] || {})[0];
         this.dismissTitle();
-        if (startLevel && this.bundle.levels[this.world]?.[startLevel]) {
+        if (startLevel && this.bundle.levels[targetWorld]?.[startLevel]) {
           this.previousPuzzle = null;
           this.mapCursor = null;
-          this.bootLevel(this.world, startLevel).catch((err) => this.reportLuaError(err, 'start game'));
+          this.bootLevel(targetWorld, startLevel).catch((err) => this.reportLuaError(err, 'start game'));
         }
       } else if (id === 'world') {
-        const idx = PLAYABLE_WORLDS.findIndex((w) => w.id === this.world);
+        const idx = PLAYABLE_WORLDS.findIndex((w) => w.id === targetWorld);
         const nextWorld = PLAYABLE_WORLDS[(idx + 1) % PLAYABLE_WORLDS.length];
-        const meta = this.worldMeta(nextWorld.id);
-        const startLevel = meta.firstlevel || meta.start || Object.keys(this.bundle.levels[nextWorld.id] || {})[0];
-        if (startLevel && this.bundle.levels[nextWorld.id]?.[startLevel]) {
-          this.previousPuzzle = null;
-          this.mapCursor = null;
-          this.bootLevel(nextWorld.id, startLevel).catch((err) => this.reportLuaError(err, 'switch world'));
-        }
+        this.titleWorld = nextWorld.id;
       } else if (id === 'music') {
         this.toggleMusic();
       }
@@ -2332,7 +2341,8 @@ end
       ctx.setLineDash([]);
       ctx.restore();
 
-      const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === this.world) || { label: this.world.toUpperCase() };
+      const wId = this.selectedTitleWorld();
+      const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === wId) || { label: wId.toUpperCase() };
       const btns = this.titleButtons();
       const activeIdx = this.titleIndex || 0;
       for (let i = 0; i < btns.length; i++) {
@@ -2510,6 +2520,7 @@ end
     dismissTitle() {
       if (!this.titleVisible) return;
       this.titleVisible = false;
+      this.titleWorld = null;
       this.canvas.focus();
       this.resumeMusicIfReady();
     }
