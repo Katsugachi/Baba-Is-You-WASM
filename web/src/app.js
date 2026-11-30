@@ -168,6 +168,7 @@
       this.yoffset = 0;
       this.tick = 0;
       this.autoTimer = 0;
+      this.levelBonusCollected = false;
       this.events = [];
       this.classSprites = {};
       this.errorCount = 0;
@@ -642,7 +643,7 @@
         MF_setart: () => {},
         MF_setnamegiving: () => {},
         MF_tutorialbackground: () => {},
-        MF_bonus: () => {},
+        MF_bonus: (status) => { R.levelBonusCollected = Number(status) > 0; },
         MF_checkcustompathobject: () => false,
       };
 
@@ -886,6 +887,7 @@ end
       this.pauseOpen = false;
       this.transitioning = true;
       this.events = [];
+      this.levelBonusCollected = false;
       this.levelRotation = 0;
       this.backcolour = [0, 4];
       this.backcolourDim = false;
@@ -1556,6 +1558,7 @@ end
       } else if (ev === 'end' || ev === 'allisdone') {
         const completed = this.level;
         this.store.store('save', this.world, completed, '3');
+        if (this.levelBonusCollected) this.store.store('save', `${this.world}_bonus`, completed, '1');
         if (ev === 'allisdone') this.store.store('save', this.world, 'done', '1');
         else this.store.store('save', this.world, 'end', '1');
         const parent = this.findParentMap(this.world, completed) || this.worldMeta(this.world).start;
@@ -1570,6 +1573,7 @@ end
       } else if (ev === 'win') {
         this.setStatus('level complete');
         this.store.store('save', this.world, this.level, '3');
+        if (this.levelBonusCollected) this.store.store('save', `${this.world}_bonus`, this.level, '1');
         const completed = this.level;
         const parent = this.findParentMap(this.world, completed);
         let target = null;
