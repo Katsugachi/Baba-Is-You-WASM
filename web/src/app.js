@@ -2954,7 +2954,7 @@ end
           const titleAction = keymap[e.key];
           if (rt.endingOverlay) {
             rt.endingOverlay = null;
-          } else if (titleAction && ['up', 'down', 'left', 'right', 'confirm', 'idle', 'pause'].includes(titleAction)) {
+          } else if (titleAction && ['up', 'down', 'left', 'right', 'confirm', 'idle'].includes(titleAction)) {
             rt.handleTitleKey(titleAction);
           } else {
             rt.dismissTitle();
