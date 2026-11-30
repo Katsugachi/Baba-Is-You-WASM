@@ -200,6 +200,7 @@
 
       this.tilemap = this.makeTilemap(35, 20);
       this.parentMapCache = {};
+      this.visitedMaps = new Set();
       this.mapData = null;
       this.mapMode = false;
       this.mapCursor = null;
@@ -1003,6 +1004,7 @@ end
       this.mapData = this.readMapData();
       this.mapMode = !!this.mapData;
       if (this.mapMode) {
+        this.visitedMaps.add(`${world}/${level}`);
         if (this.mapData.convertedNodes?.length) {
           for (const conv of this.mapData.convertedNodes) {
             for (const mat of conv.mats) {
@@ -1252,19 +1254,20 @@ end
     }
 
     findParentMap(world, level) {
+      const rootMap = this.worldMeta(world).start || '';
+      const customParent = this.levelMeta(world, level).customparent || '';
+      if (customParent && customParent !== level && this.bundle.levels[world]?.[customParent]) {
+        if (level !== rootMap) return customParent;
+        const unlocked = this.completion(customParent) > 0
+          || this.visitedMaps.has(`${world}/${customParent}`)
+          || this.previousPuzzle === customParent;
+        return unlocked ? customParent : null;
+      }
+      if (level === rootMap) return null;
+
       const cacheKey = `${world}/${level}`;
       if (Object.prototype.hasOwnProperty.call(this.parentMapCache, cacheKey)) {
         return this.parentMapCache[cacheKey];
-      }
-      const rootMap = this.worldMeta(world).start || '';
-      if (level === rootMap) {
-        this.parentMapCache[cacheKey] = null;
-        return null;
-      }
-      const customParent = this.levelMeta(world, level).customparent || '';
-      if (customParent && customParent !== level && this.bundle.levels[world]?.[customParent]) {
-        this.parentMapCache[cacheKey] = customParent;
-        return customParent;
       }
       const hasChild = (mapFile, target) => {
         const meta = this.store.files[`Data/Worlds/${world}/${mapFile}.ld`];
