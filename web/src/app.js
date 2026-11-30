@@ -99,11 +99,23 @@
       return val == null ? '' : String(val);
     }
 
+    syncSaveFromStorage() {
+      const latest = readStorageJson(SAVE_KEY, {});
+      for (const [grp, entries] of Object.entries(latest)) {
+        if (!entries || typeof entries !== 'object') continue;
+        if (!this.saveData[grp]) this.saveData[grp] = {};
+        for (const [key, val] of Object.entries(entries)) {
+          this.saveData[grp][key] = val;
+        }
+      }
+    }
+
     store(kind, group, item, value) {
       const g = String(group || '');
       const k = String(item || '');
       const v = String(value ?? '');
       if (kind === 'save') {
+        this.syncSaveFromStorage();
         if (!this.saveData[g]) this.saveData[g] = {};
         this.saveData[g][k] = v;
         writeStorageJson(SAVE_KEY, this.saveData);
@@ -122,6 +134,7 @@
 
     deleteSaveGroup(group) {
       const g = String(group || '');
+      this.syncSaveFromStorage();
       if (Object.prototype.hasOwnProperty.call(this.saveData, g)) {
         delete this.saveData[g];
         writeStorageJson(SAVE_KEY, this.saveData);
