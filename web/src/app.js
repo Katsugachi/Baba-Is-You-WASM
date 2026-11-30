@@ -100,7 +100,12 @@
     }
 
     syncSaveFromStorage() {
-      this.saveData = readStorageJson(SAVE_KEY, {});
+      try {
+        const raw = localStorage.getItem(SAVE_KEY);
+        this.saveData = raw ? JSON.parse(raw) : {};
+      } catch (_) {
+        // Keep in-memory saveData when localStorage is blocked or unavailable.
+      }
     }
 
     store(kind, group, item, value) {
