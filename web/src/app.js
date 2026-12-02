@@ -1549,6 +1549,45 @@ end
         this.mapCursorPos = [nx, ny];
         this.mapCursor = data.nodeAt.get(key)?.file || null;
         this.mapCursorPosByLevel.set(`${this.world}/${this.level}`, [nx, ny]);
+        return;
+      }
+
+      // Fallback only for disconnected unlocked nodes (e.g. Museum "More Unused Levels")
+      // that have no walkable path component connecting them to the current tile.
+      const reachable = new Set([`${cx},${cy}`]);
+      const q = [[cx, cy]];
+      let head = 0;
+      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      while (head < q.length) {
+        const [x, y] = q[head++];
+        for (const [dx, dy] of dirs) {
+          const k = `${x + dx},${y + dy}`;
+          if (reachable.has(k) || !data.unlockedTiles?.has(k)) continue;
+          reachable.add(k);
+          q.push([x + dx, y + dy]);
+        }
+      }
+
+      let best = null;
+      let bestScore = -Infinity;
+      for (const n of data.nodes) {
+        if (!data.unlocked.has(n.file)) continue;
+        if (reachable.has(`${n.x},${n.y}`)) continue;
+        const dx = n.x - cx;
+        const dy = n.y - cy;
+        const forward = dx * vec[0] + dy * vec[1];
+        if (forward <= 0) continue;
+        const sideways = Math.abs(dx * vec[1] - dy * vec[0]);
+        const score = forward * 4 - sideways * 8 - Math.abs(dx) - Math.abs(dy);
+        if (score > bestScore) {
+          best = n;
+          bestScore = score;
+        }
+      }
+      if (best) {
+        this.mapCursorPos = [best.x, best.y];
+        this.mapCursor = best.file;
+        this.mapCursorPosByLevel.set(`${this.world}/${this.level}`, [best.x, best.y]);
       }
     }
 
