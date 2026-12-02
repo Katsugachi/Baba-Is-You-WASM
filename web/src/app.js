@@ -2,9 +2,9 @@
   'use strict';
 
   const DATA_ROOT = 'Base Files/Data/';
-  const SAVE_KEY = 'baba-wasm-save-v1';
-  const STATE_KEY = 'baba-wasm-current-v1';
+  const SLOTS_KEY = 'baba-wasm-slots-v2';
   const SETTINGS_KEY = 'baba-wasm-settings-v1';
+  const NUM_SAVE_SLOTS = 3;
   const BABA_FONT_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-?!,':;&%()/+*<>_\"|";
   const BABA_FONT_MAP = Object.fromEntries([...BABA_FONT_CHARS].map((c, i) => [c, i]));
 
@@ -73,10 +73,51 @@
       this.files = {};
       this.current = {};
       this.memory = { settings: {} };
-      this.saveData = readStorageJson(SAVE_KEY, {});
+      this.activeSlot = 0;
+      this.slots = [{}, {}, {}];
+      this.syncSaveFromStorage();
       for (const [path, text] of Object.entries(bundle.texts || {})) {
         this.files[normPath(path)] = parseIni(text);
       }
+    }
+
+    get saveData() {
+      return this.slots[this.activeSlot] || (this.slots[this.activeSlot] = {});
+    }
+
+    set saveData(val) {
+      this.slots[this.activeSlot] = val && typeof val === 'object' ? val : {};
+    }
+
+    persistSlots() {
+      writeStorageJson(SLOTS_KEY, { activeSlot: this.activeSlot, slots: this.slots });
+    }
+
+    setSlot(slotIndex) {
+      this.syncSaveFromStorage();
+      this.activeSlot = ((slotIndex % NUM_SAVE_SLOTS) + NUM_SAVE_SLOTS) % NUM_SAVE_SLOTS;
+      this.persistSlots();
+    }
+
+    eraseSlot(slotIndex = this.activeSlot) {
+      this.syncSaveFromStorage();
+      const idx = ((slotIndex % NUM_SAVE_SLOTS) + NUM_SAVE_SLOTS) % NUM_SAVE_SLOTS;
+      this.slots[idx] = {};
+      this.persistSlots();
+    }
+
+    hasProgress(slotIndex = this.activeSlot, worldId = null) {
+      const slot = this.slots[slotIndex] || {};
+      const groups = worldId ? [worldId, `${worldId}_visited`, `${worldId}_bonus`] : Object.keys(slot);
+      for (const g of groups) {
+        const entry = slot[g];
+        if (!entry || typeof entry !== 'object') continue;
+        for (const [k, v] of Object.entries(entry)) {
+          if (k === 'last_world') continue;
+          if (Number(v) > 0) return true;
+        }
+      }
+      return false;
     }
 
     setFile(kind, path) {
@@ -103,10 +144,21 @@
 
     syncSaveFromStorage() {
       try {
-        const raw = localStorage.getItem(SAVE_KEY);
-        this.saveData = raw ? JSON.parse(raw) : {};
+        const raw = localStorage.getItem(SLOTS_KEY);
+        if (!raw) {
+          this.activeSlot = 0;
+          this.slots = [{}, {}, {}];
+          return;
+        }
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.slots)) {
+          this.activeSlot = clamp(Number(parsed.activeSlot) || 0, 0, NUM_SAVE_SLOTS - 1);
+          this.slots = Array.from({ length: NUM_SAVE_SLOTS }, (_, i) =>
+            (parsed.slots[i] && typeof parsed.slots[i] === 'object') ? parsed.slots[i] : {}
+          );
+        }
       } catch (_) {
-        // Keep in-memory saveData when localStorage is blocked or unavailable.
+        // Keep in-memory slots when localStorage is blocked or unavailable.
       }
     }
 
@@ -118,7 +170,7 @@
         this.syncSaveFromStorage();
         if (!this.saveData[g]) this.saveData[g] = {};
         this.saveData[g][k] = v;
-        writeStorageJson(SAVE_KEY, this.saveData);
+        this.persistSlots();
         return;
       }
       if (kind === 'settings') {
@@ -137,7 +189,7 @@
       this.syncSaveFromStorage();
       if (Object.prototype.hasOwnProperty.call(this.saveData, g)) {
         delete this.saveData[g];
-        writeStorageJson(SAVE_KEY, this.saveData);
+        this.persistSlots();
       }
     }
   }
@@ -196,6 +248,13 @@
       this.pauseSubmenu = null;
       this.pauseIndex = 0;
       this.pauseItems = [];
+      this.restartConfirm = false;
+      this.restartConfirmIndex = 0;
+      this.titleSubmenu = null;
+      this.titleSubIndex = 0;
+      this.titleEraseConfirm = false;
+      this.titleEraseIndex = 0;
+      this.levelIntro = null;
       this.endingOverlay = null;
       this.fontCache = new Map();
       this.visionActive = false;
@@ -205,6 +264,10 @@
 
       const prefs = readStorageJson(SETTINGS_KEY, {});
       this.musicEnabled = prefs.musicEnabled !== false;
+      this.disableRestartPrompt = !!prefs.disableRestartPrompt;
+      this.heldAction = null;
+      this.holdTimerMs = 0;
+      this.holdRepeating = false;
       this.music = null;
       this.musicName = '';
       this.pendingMusic = null;
@@ -222,6 +285,8 @@
       this.mapData = null;
       this.mapMode = false;
       this.mapCursor = null;
+      this.mapCursorPos = null;
+      this.mapCursorPosByLevel = new Map();
       this.previousPuzzle = null;
       this.specials = [];
       this.controlSpecialGroups = [];
@@ -1042,9 +1107,9 @@ end
       await this.loadPalette(paletteName, paletteRoot, world);
       if (seq !== this.bootSeq) return;
 
-      writeStorageJson(STATE_KEY, { world, level });
       this.mapData = null;
       this.mapMode = false;
+      this.restartConfirm = false;
 
       if (!this.lua) {
         const factory = new window.wasmoon.LuaFactory('web/vendor/glue.wasm');
@@ -1123,7 +1188,10 @@ end
       this.mapData = this.readMapData();
       this.mapMode = !!this.mapData;
       if (this.mapMode) {
-        this.store.store('save', `${world}_visited`, level, '1');
+        if (!this.titleVisible) {
+          this.store.store('save', `${world}_visited`, level, '1');
+          this.store.store('save', '_meta', 'last_world', world);
+        }
         if (this.mapData.convertedNodes?.length) {
           for (const conv of this.mapData.convertedNodes) {
             for (const mat of conv.mats) {
@@ -1365,10 +1433,63 @@ end
         }
       }
       if (!data.unlocked.size && data.nodes[0]) data.unlocked.add(data.nodes[0].file);
-      if (!this.mapCursor || !data.nodes.some((n) => n.file === this.mapCursor && data.unlocked.has(n.file))) {
-        const prev = data.nodes.find((n) => n.file === this.previousPuzzle && data.unlocked.has(n.file));
+
+      // Compute exact tile-by-tile walkable set (unlocked nodes + unlocked path tiles)
+      data.unlockedTiles = new Set();
+      for (const n of data.nodes) {
+        if (data.unlocked.has(n.file)) data.unlockedTiles.add(`${n.x},${n.y}`);
+      }
+      const pSeen = new Set();
+      const pQueue = [];
+      for (const n of data.nodes) {
+        if (this.completion(n.file) >= 3 || this.mapProgress(n.file)) {
+          const k = `${n.x},${n.y}`;
+          pSeen.add(k);
+          pQueue.push([n.x, n.y]);
+        }
+      }
+      let pHead = 0;
+      while (pHead < pQueue.length) {
+        const [cx, cy] = pQueue[pHead++];
+        for (const [dx, dy] of dirs) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          const key = `${nx},${ny}`;
+          if (pSeen.has(key)) continue;
+          pSeen.add(key);
+          const pTile = data.pathAt.get(key);
+          if (pTile && this.isGateOpen(pTile)) {
+            data.unlockedTiles.add(key);
+            pQueue.push([nx, ny]);
+          }
+        }
+      }
+      // Also allow walking on always-visible (style !== 0) open paths adjacent to unlocked nodes
+      for (const p of data.paths) {
+        if (p.style !== 0 && this.isGateOpen(p)) {
+          data.unlockedTiles.add(`${p.x},${p.y}`);
+        }
+      }
+
+      const mapKey = `${this.world}/${this.level}`;
+      const prevNode = data.nodes.find((n) => n.file === this.previousPuzzle && data.unlocked.has(n.file));
+      const savedPos = this.mapCursorPosByLevel.get(mapKey);
+      if (prevNode) {
+        this.mapCursorPos = [prevNode.x, prevNode.y];
+        this.mapCursor = prevNode.file;
+      } else if (savedPos && data.unlockedTiles.has(`${savedPos[0]},${savedPos[1]}`)) {
+        this.mapCursorPos = [savedPos[0], savedPos[1]];
+        this.mapCursor = data.nodeAt.get(`${savedPos[0]},${savedPos[1]}`)?.file || null;
+      } else if (this.mapCursorPos && data.unlockedTiles.has(`${this.mapCursorPos[0]},${this.mapCursorPos[1]}`)) {
+        this.mapCursor = data.nodeAt.get(`${this.mapCursorPos[0]},${this.mapCursorPos[1]}`)?.file || null;
+      } else {
         const init = data.nodes.find((n) => n.x === data.selector[0] && n.y === data.selector[1] && data.unlocked.has(n.file));
-        this.mapCursor = (prev || init || data.nodes.find((n) => data.unlocked.has(n.file)) || data.nodes[0])?.file;
+        const fallback = init || data.nodes.find((n) => data.unlocked.has(n.file)) || data.nodes[0];
+        this.mapCursorPos = fallback ? [fallback.x, fallback.y] : [data.selector[0], data.selector[1]];
+        this.mapCursor = fallback?.file || null;
+      }
+      if (this.mapCursorPos) {
+        this.mapCursorPosByLevel.set(mapKey, [this.mapCursorPos[0], this.mapCursorPos[1]]);
       }
     }
 
@@ -1415,47 +1536,41 @@ end
 
     moveMapCursor(dirName) {
       const data = this.mapData;
-      if (!data || !this.mapCursor) return;
-      const cur = data.nodes.find((n) => n.file === this.mapCursor);
-      if (!cur) return;
+      if (!data || !this.mapCursorPos) return;
       const vec = { right: [1, 0], up: [0, -1], left: [-1, 0], down: [0, 1] }[dirName];
       if (!vec) return;
-
-      const pickBest = (candidates, forwardWeight, sidewaysWeight) => {
-        let best = null;
-        let bestScore = -Infinity;
-        for (const n of candidates) {
-          const dx = n.x - cur.x;
-          const dy = n.y - cur.y;
-          const forward = dx * vec[0] + dy * vec[1];
-          if (forward <= 0) continue;
-          const sideways = Math.abs(dx * vec[1] - dy * vec[0]);
-          const score = forward * forwardWeight - sideways * sidewaysWeight - Math.abs(dx) - Math.abs(dy);
-          if (score > bestScore) {
-            best = n;
-            bestScore = score;
-          }
-        }
-        return best;
-      };
-
-      const linked = [...(data.edges.get(cur.file) || [])]
-        .map((f) => data.nodes.find((n) => n.file === f))
-        .filter((n) => n && data.unlocked.has(n.file));
-      let best = pickBest(linked, 10, 4);
-      if (!best) {
-        const allUnlocked = data.nodes.filter((n) => data.unlocked.has(n.file) && n !== cur);
-        best = pickBest(allUnlocked, 4, 8);
+      const [cx, cy] = this.mapCursorPos;
+      const nx = cx + vec[0];
+      const ny = cy + vec[1];
+      const key = `${nx},${ny}`;
+      if (data.unlockedTiles?.has(key)) {
+        this.mapCursorPos = [nx, ny];
+        this.mapCursor = data.nodeAt.get(key)?.file || null;
+        this.mapCursorPosByLevel.set(`${this.world}/${this.level}`, [nx, ny]);
       }
-      if (best) this.mapCursor = best.file;
+    }
+
+    showLevelIntro(world, level) {
+      const meta = this.levelMeta(world, level);
+      if (Number(meta.leveltype) === 1) {
+        this.levelIntro = null;
+        return;
+      }
+      const match = /^(\d+)level$/.exec(level);
+      const subtitle = match ? `LEVEL ${match[1]}` : '';
+      const title = (meta.name || level).toUpperCase();
+      this.levelIntro = { subtitle, title, until: performance.now() + 900 };
     }
 
     enterMapCursor() {
       const data = this.mapData;
       const node = data?.nodes.find((n) => n.file === this.mapCursor);
       if (node && data.unlocked.has(node.file) && this.bundle.levels[this.world]?.[node.file]) {
-        this.visualTransition(() => this.bootLevel(this.world, node.file))
-          .catch((err) => this.reportLuaError(err, 'enter level'));
+        const targetFile = node.file;
+        this.visualTransition(async () => {
+          await this.bootLevel(this.world, targetFile);
+          this.showLevelIntro(this.world, targetFile);
+        }).catch((err) => this.reportLuaError(err, 'enter level'));
       }
     }
 
@@ -1501,11 +1616,24 @@ end
       }
     }
 
+    saveSettings() {
+      writeStorageJson(SETTINGS_KEY, {
+        musicEnabled: this.musicEnabled,
+        disableRestartPrompt: this.disableRestartPrompt,
+      });
+    }
+
     toggleMusic() {
       this.musicEnabled = !this.musicEnabled;
-      writeStorageJson(SETTINGS_KEY, { musicEnabled: this.musicEnabled });
+      this.saveSettings();
       if (!this.musicEnabled) this.stopMusic();
       else this.resumeMusicIfReady();
+      this.rebuildPauseMenu();
+    }
+
+    toggleRestartPrompt() {
+      this.disableRestartPrompt = !this.disableRestartPrompt;
+      this.saveSettings();
       this.rebuildPauseMenu();
     }
 
@@ -1515,6 +1643,7 @@ end
         const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === this.world) || { id: this.world, label: this.world.toUpperCase() };
         items.push({ id: 'world', label: `WORLD: ${worldInfo.label}` });
         items.push({ id: 'music', label: `MUSIC: ${this.musicEnabled ? 'ON' : 'OFF'}` });
+        items.push({ id: 'restart_prompt', label: `RESTART PROMPT: ${this.disableRestartPrompt ? 'OFF' : 'ON'}` });
         items.push({ id: 'back', label: 'RETURN' });
       } else {
         items.push({ id: 'resume', label: 'RESUME' });
@@ -1586,11 +1715,82 @@ end
         }
       } else if (item.id === 'music') {
         this.toggleMusic();
+      } else if (item.id === 'restart_prompt') {
+        this.toggleRestartPrompt();
       } else if (item.id === 'menu') {
         this.pauseOpen = false;
         this.pauseSubmenu = null;
+        this.restartConfirm = false;
+        this.titleSubmenu = null;
+        this.titleEraseConfirm = false;
+        this.titleIndex = 0;
         this.titleVisible = true;
       }
+    }
+
+    pauseButtonRects() {
+      const cx = this.canvas.width / 2;
+      const btnW = 238;
+      const btnH = 22;
+      const gap = 2;
+      const startY = 61;
+      return this.pauseItems.map((item, i) => {
+        const extraGap = item.id === 'menu' ? 12 : 0;
+        const y = startY + i * (btnH + gap) + extraGap;
+        return { index: i, item, x: cx - btnW / 2, y, w: btnW, h: btnH };
+      });
+    }
+
+    restartConfirmRects() {
+      const cx = this.canvas.width / 2;
+      const btnW = 360;
+      const btnH = 26;
+      return [
+        { index: 0, id: 'no', label: 'NO', x: cx - btnW / 2, y: 204, w: btnW, h: btnH },
+        { index: 1, id: 'yes', label: 'YES', x: cx - btnW / 2, y: 238, w: btnW, h: btnH },
+      ];
+    }
+
+    handleRestartConfirmInput(action) {
+      if (action === 'up' || action === 'down') {
+        this.restartConfirmIndex = 1 - this.restartConfirmIndex;
+      } else if (action === 'pause') {
+        this.restartConfirm = false;
+      } else if (action === 'confirm' || action === 'idle') {
+        const confirmed = this.restartConfirmIndex === 1;
+        this.restartConfirm = false;
+        if (confirmed) {
+          this.bootLevel(this.world, this.level).catch((err) => this.reportLuaError(err, 'restart'));
+        }
+      }
+    }
+
+    handleOverlayPointer(clientX, clientY, isClick) {
+      const rect = this.canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return false;
+      const x = ((clientX - rect.left) / rect.width) * this.canvas.width;
+      const y = ((clientY - rect.top) / rect.height) * this.canvas.height;
+      if (this.restartConfirm) {
+        for (const b of this.restartConfirmRects()) {
+          if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+            this.restartConfirmIndex = b.index;
+            if (isClick) this.handleRestartConfirmInput('confirm');
+            return true;
+          }
+        }
+        return true;
+      }
+      if (this.pauseOpen) {
+        for (const b of this.pauseButtonRects()) {
+          if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+            this.pauseIndex = b.index;
+            if (isClick) this.activatePauseItem();
+            return true;
+          }
+        }
+        return true;
+      }
+      return false;
     }
 
     handlePauseInput(action) {
@@ -1758,6 +1958,16 @@ end
         return;
       }
 
+      if (this.levelIntro) {
+        this.levelIntro = null;
+        return;
+      }
+
+      if (this.restartConfirm) {
+        this.handleRestartConfirmInput(action);
+        return;
+      }
+
       if (this.pauseOpen) {
         this.handlePauseInput(action);
         return;
@@ -1805,6 +2015,13 @@ end
           if (hasPlayableYou) this.callLua('command', action);
           this.moveMapCursor(action);
         }
+        return;
+      }
+
+      if (action === 'restart_instant' && !this.disableRestartPrompt) {
+        this.restartConfirm = true;
+        this.restartConfirmIndex = 0;
+        this.heldAction = null;
         return;
       }
 
@@ -2280,14 +2497,17 @@ end
       }
 
       const curNode = data.nodes.find((n) => n.file === this.mapCursor);
-      if (curNode) {
+      if (this.mapCursorPos) {
+        const cx = this.xoffset + (this.mapCursorPos[0] + 0.5) * this.tile;
+        const cy = this.yoffset + (this.mapCursorPos[1] + 0.5) * this.tile;
+        this.drawMapCursor(ctx, cx, cy);
+      } else if (curNode) {
         const cx = this.xoffset + (curNode.x + 0.5) * this.tile;
         const cy = this.yoffset + (curNode.y + 0.5) * this.tile;
         this.drawMapCursor(ctx, cx, cy);
       }
 
-      const titleNode = curNode || data.nodes.find((n) => n.x === data.selector[0] && n.y === data.selector[1]);
-      const targetName = titleNode ? (this.levelMeta(this.world, titleNode.file).name || titleNode.name || '') : '';
+      const targetName = curNode ? (this.levelMeta(this.world, curNode.file).name || curNode.name || '') : '';
       const heading = targetName || this.levelMeta(this.world, this.level).name || 'map';
       this.drawBitmapText(ctx, heading, 14, 4, 1.0, '#ffffff', 'left', 'top', 1);
 
@@ -2297,6 +2517,46 @@ end
       }
 
       this.drawProgressCounters(ctx);
+    }
+
+    renderRestartConfirm(ctx) {
+      if (!this.restartConfirm) return;
+      ctx.fillStyle = 'rgba(10, 12, 18, 0.84)';
+      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+      const cx = this.canvas.width / 2;
+      this.drawProgressCounters(ctx);
+      this.drawBitmapText(ctx, 'ARE YOU SURE YOU WANT TO RESTART?', cx, 152, 1, '#ffffff', 'center', 'middle', 1);
+      this.drawBitmapText(ctx, 'YOU CAN DISABLE THIS PROMPT IN THE SETTINGS', cx, 176, 1, '#7bb8e8', 'center', 'middle', 1);
+      for (const b of this.restartConfirmRects()) {
+        this.drawBabaButton(ctx, b.x, b.y, b.w, b.h, b.label, b.index === this.restartConfirmIndex, '#ffffff', 'title');
+      }
+    }
+
+    renderLevelIntro(ctx) {
+      if (!this.levelIntro) return;
+      if (performance.now() >= this.levelIntro.until) {
+        this.levelIntro = null;
+        return;
+      }
+      ctx.fillStyle = '#0e1017';
+      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+      const cx = this.canvas.width / 2;
+      const cy = this.canvas.height / 2;
+      if (this.levelIntro.subtitle) {
+        this.drawBitmapText(ctx, this.levelIntro.subtitle, cx, cy - 26, 1, '#d9396a', 'center', 'middle', 2);
+      }
+      this.drawBitmapText(ctx, this.levelIntro.title, cx, cy + 12, 2, '#ffffff', 'center', 'middle', 2);
+    }
+
+    renderNoYouHint(ctx) {
+      if (this.mapMode || this.pauseOpen || this.restartConfirm || this.titleVisible || !this.lua) return;
+      let hasYou = true;
+      try {
+        hasYou = !!this.lua.doStringSync('return __has_playable_you()');
+      } catch (_) {}
+      if (hasYou) return;
+      this.drawBitmapText(ctx, 'Z UNDO', 16, 12, 1, '#ffffff', 'left', 'top', 1);
+      this.drawBitmapText(ctx, 'R RESTART', 16, 36, 1, '#ffffff', 'left', 'top', 1);
     }
 
     renderPauseMenu(ctx) {
@@ -2364,64 +2624,150 @@ end
     }
 
     selectedTitleWorld() {
-      return this.titleWorld || this.world;
+      const savedWorld = this.store.saveData._meta?.last_world;
+      return this.titleWorld || (savedWorld && this.bundle.levels[savedWorld] ? savedWorld : this.world);
+    }
+
+    hasActiveSave() {
+      return this.store.hasProgress(this.store.activeSlot);
+    }
+
+    worldClearCountForSlot(worldId, slotIdx = this.store.activeSlot) {
+      const slot = this.store.slots[slotIdx] || {};
+      const saved = slot[worldId] || {};
+      let count = 0;
+      for (const [file, val] of Object.entries(saved)) {
+        if (Number(val) >= 3 && this.bundle.levels[worldId]?.[file]) {
+          if (Number(this.levelMeta(worldId, file).leveltype) !== 1) count++;
+        }
+      }
+      return count;
+    }
+
+    launchWorld(worldId, forceMap = false) {
+      const meta = this.worldMeta(worldId);
+      const firstLevel = meta.firstlevel || meta.start || Object.keys(this.bundle.levels[worldId] || {})[0];
+      const mapLevel = meta.start || firstLevel;
+      const firstCleared = firstLevel && Number(this.store.saveData[worldId]?.[firstLevel] || 0) >= 3;
+      const hasWorldSave = this.store.hasProgress(this.store.activeSlot, worldId);
+      const target = (forceMap || firstCleared || hasWorldSave) && mapLevel && this.bundle.levels[worldId]?.[mapLevel]
+        ? mapLevel
+        : firstLevel;
+      this.store.store('save', '_meta', 'last_world', worldId);
+      this.titleWorld = worldId;
+      this.titleSubmenu = null;
+      this.titleEraseConfirm = false;
+      this.dismissTitle();
+      if (target && this.bundle.levels[worldId]?.[target]) {
+        this.previousPuzzle = null;
+        this.mapCursor = null;
+        this.mapCursorPos = null;
+        this.bootLevel(worldId, target).catch((err) => this.reportLuaError(err, 'launch world'));
+      }
     }
 
     titleButtons() {
-      const wId = this.selectedTitleWorld();
-      const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === wId) || { label: wId.toUpperCase() };
-      return [
-        { id: 'continue', label: 'CONTINUE PLAYING', x: 296, y: 247, w: 262, h: 34, color: '#ffffff' },
-        { id: 'start', label: 'START THE GAME', x: 140, y: 295, w: 262, h: 34, color: '#ffffff' },
-        { id: 'world', label: 'PLAY LEVELS', x: 452, y: 295, w: 262, h: 34, color: '#ffffff' },
-        { id: 'world_pick', label: `WORLD: ${worldInfo.label}`, x: 140, y: 331, w: 262, h: 34, color: '#ffffff' },
-        { id: 'music', label: `SETTINGS: MUSIC ${this.musicEnabled ? 'ON' : 'OFF'}`, x: 452, y: 331, w: 262, h: 34, color: '#ffffff' },
-        { id: 'credits', label: 'CREDITS', x: 140, y: 367, w: 262, h: 34, color: '#ffffff' },
-        { id: 'reset_info', label: 'BABA IS YOU WASM', x: 452, y: 367, w: 262, h: 34, color: '#ffffff' },
-      ];
+      if (this.titleEraseConfirm) {
+        const cx = this.canvas.width / 2;
+        return [
+          { id: 'erase_no', label: 'NO', x: cx - 180, y: 230, w: 360, h: 30, color: '#ffffff', row: 0, col: 0 },
+          { id: 'erase_yes', label: 'YES, ERASE SAVE', x: cx - 180, y: 266, w: 360, h: 30, color: '#ff8a8a', row: 1, col: 0 },
+        ];
+      }
+      if (this.titleSubmenu === 'start') {
+        const cx = this.canvas.width / 2;
+        const btns = PLAYABLE_WORLDS.map((w, i) => {
+          const clears = this.worldClearCountForSlot(w.id);
+          const hasData = this.store.hasProgress(this.store.activeSlot, w.id);
+          const status = clears > 0 ? `${clears} CLEARED` : (hasData ? 'IN PROGRESS' : 'NO SAVE DATA');
+          return {
+            id: `pack:${w.id}`,
+            label: `${w.label} - ${status}`,
+            x: cx - 220,
+            y: 120 + i * 44,
+            w: 440,
+            h: 36,
+            color: '#ffffff',
+            row: i,
+            col: 0,
+          };
+        });
+        btns.push({ id: 'switch_slot', label: `SWITCH SAVE SLOT (SLOT ${this.store.activeSlot + 1})`, x: cx - 220, y: 274, w: 280, h: 32, color: '#ffffff', row: 3, col: 0 });
+        btns.push({ id: 'erase_slot', label: 'ERASE SAVE', x: cx + 68, y: 274, w: 152, h: 32, color: '#ff9e9e', row: 3, col: 1 });
+        btns.push({ id: 'sub_back', label: 'RETURN', x: cx - 150, y: 334, w: 300, h: 32, color: '#ffffff', row: 4, col: 0 });
+        return btns;
+      }
+      if (this.titleSubmenu === 'settings') {
+        const cx = this.canvas.width / 2;
+        return [
+          { id: 'music', label: `MUSIC: ${this.musicEnabled ? 'ON' : 'OFF'}`, x: cx - 180, y: 170, w: 360, h: 34, color: '#ffffff', row: 0, col: 0 },
+          { id: 'restart_prompt', label: `RESTART PROMPT: ${this.disableRestartPrompt ? 'OFF' : 'ON'}`, x: cx - 180, y: 212, w: 360, h: 34, color: '#ffffff', row: 1, col: 0 },
+          { id: 'sub_back', label: 'RETURN', x: cx - 150, y: 270, w: 300, h: 34, color: '#ffffff', row: 2, col: 0 },
+        ];
+      }
+      const hasSave = this.hasActiveSave();
+      const btns = [];
+      if (hasSave) {
+        btns.push({ id: 'continue', label: 'CONTINUE PLAYING', x: 296, y: 247, w: 262, h: 34, color: '#ffffff', row: 0, col: 0 });
+      }
+      const baseRow = hasSave ? 1 : 0;
+      const y0 = hasSave ? 295 : 272;
+      btns.push(
+        { id: 'start', label: 'START THE GAME', x: 140, y: y0, w: 262, h: 34, color: '#ffffff', row: baseRow, col: 0 },
+        { id: 'world', label: 'PLAY LEVELS', x: 452, y: y0, w: 262, h: 34, color: '#ffffff', row: baseRow, col: 1 },
+        { id: 'slot_menu', label: `SAVE SLOT: SLOT ${this.store.activeSlot + 1}`, x: 140, y: y0 + 36, w: 262, h: 34, color: '#ffffff', row: baseRow + 1, col: 0 },
+        { id: 'settings', label: 'SETTINGS', x: 452, y: y0 + 36, w: 262, h: 34, color: '#ffffff', row: baseRow + 1, col: 1 },
+        { id: 'credits', label: 'CREDITS', x: 140, y: y0 + 72, w: 262, h: 34, color: '#ffffff', row: baseRow + 2, col: 0 },
+        { id: 'music', label: `MUSIC: ${this.musicEnabled ? 'ON' : 'OFF'}`, x: 452, y: y0 + 72, w: 262, h: 34, color: '#ffffff', row: baseRow + 2, col: 1 },
+      );
+      return btns;
     }
 
     activateTitleButton(id) {
       const targetWorld = this.selectedTitleWorld();
       if (id === 'continue') {
-        this.dismissTitle();
-        if (targetWorld !== this.world) {
-          const meta = this.worldMeta(targetWorld);
-          const startLevel = meta.firstlevel || meta.start || Object.keys(this.bundle.levels[targetWorld] || {})[0];
-          if (startLevel && this.bundle.levels[targetWorld]?.[startLevel]) {
-            this.previousPuzzle = null;
-            this.mapCursor = null;
-            this.bootLevel(targetWorld, startLevel).catch((err) => this.reportLuaError(err, 'switch world'));
-          }
-        }
-      } else if (id === 'start') {
-        const meta = this.worldMeta(targetWorld);
-        const startLevel = meta.firstlevel || meta.start || Object.keys(this.bundle.levels[targetWorld] || {})[0];
-        this.dismissTitle();
-        if (startLevel && this.bundle.levels[targetWorld]?.[startLevel]) {
-          this.previousPuzzle = null;
-          this.mapCursor = null;
-          this.bootLevel(targetWorld, startLevel).catch((err) => this.reportLuaError(err, 'start game'));
-        }
+        this.launchWorld(targetWorld, false);
+      } else if (id === 'start' || id === 'slot_menu') {
+        this.titleSubmenu = 'start';
+        this.titleIndex = 0;
       } else if (id === 'world') {
-        const meta = this.worldMeta(targetWorld);
-        const mapLevel = meta.start || meta.firstlevel || Object.keys(this.bundle.levels[targetWorld] || {})[0];
-        this.dismissTitle();
-        if (mapLevel && this.bundle.levels[targetWorld]?.[mapLevel]) {
-          this.previousPuzzle = null;
-          this.mapCursor = null;
-          this.bootLevel(targetWorld, mapLevel).catch((err) => this.reportLuaError(err, 'play levels'));
-        }
-      } else if (id === 'world_pick') {
-        const idx = PLAYABLE_WORLDS.findIndex((w) => w.id === targetWorld);
-        const nextWorld = PLAYABLE_WORLDS[(idx + 1) % PLAYABLE_WORLDS.length];
-        this.titleWorld = nextWorld.id;
+        this.launchWorld(targetWorld, true);
+      } else if (id === 'settings') {
+        this.titleSubmenu = 'settings';
+        this.titleIndex = 0;
+      } else if (id === 'sub_back') {
+        this.titleSubmenu = null;
+        this.titleEraseConfirm = false;
+        this.titleIndex = 0;
+      } else if (id === 'switch_slot') {
+        this.store.setSlot(this.store.activeSlot + 1);
+        this.mapCursorPosByLevel.clear();
+        this.previousPuzzle = null;
+        this.mapCursor = null;
+        this.mapCursorPos = null;
+      } else if (id === 'erase_slot') {
+        this.titleEraseConfirm = true;
+        this.titleIndex = 0;
+      } else if (id === 'erase_no') {
+        this.titleEraseConfirm = false;
+        this.titleIndex = 0;
+      } else if (id === 'erase_yes') {
+        this.store.eraseSlot(this.store.activeSlot);
+        this.mapCursorPosByLevel.clear();
+        this.previousPuzzle = null;
+        this.mapCursor = null;
+        this.mapCursorPos = null;
+        this.titleEraseConfirm = false;
+        this.titleIndex = 0;
+      } else if (id.startsWith('pack:')) {
+        const wId = id.slice(5);
+        this.launchWorld(wId, false);
       } else if (id === 'music') {
         this.toggleMusic();
+      } else if (id === 'restart_prompt') {
+        this.toggleRestartPrompt();
       } else if (id === 'credits') {
         this.endingOverlay = { title: 'BABA IS YOU', subtitle: 'CREATED BY ARVI TEIKARI (HEMPULI)' };
-      } else if (id === 'reset_info') {
-        this.dismissTitle();
       }
     }
 
@@ -2432,27 +2778,46 @@ end
         }
         return;
       }
+      if (action === 'pause') {
+        if (this.titleEraseConfirm) {
+          this.titleEraseConfirm = false;
+          this.titleIndex = 0;
+        } else if (this.titleSubmenu) {
+          this.titleSubmenu = null;
+          this.titleIndex = 0;
+        }
+        return;
+      }
       const btns = this.titleButtons();
-      const idx = this.titleIndex || 0;
-      if (action === 'up' || action === 'left') {
-        this.titleIndex = (idx - 1 + btns.length) % btns.length;
-      } else if (action === 'down' || action === 'right') {
-        this.titleIndex = (idx + 1) % btns.length;
+      if (!btns.length) return;
+      const idx = clamp(this.titleIndex || 0, 0, btns.length - 1);
+      const cur = btns[idx];
+      if (action === 'left' || action === 'right') {
+        const sameRow = btns.map((b, i) => ({ b, i })).filter(({ b }) => b.row === cur.row);
+        if (sameRow.length > 1) {
+          const pos = sameRow.findIndex(({ i }) => i === idx);
+          const next = sameRow[(pos + (action === 'right' ? 1 : -1) + sameRow.length) % sameRow.length];
+          this.titleIndex = next.i;
+        }
+      } else if (action === 'up' || action === 'down') {
+        const rows = [...new Set(btns.map((b) => b.row))].sort((a, b) => a - b);
+        const rPos = rows.indexOf(cur.row);
+        const nextRow = rows[(rPos + (action === 'down' ? 1 : -1) + rows.length) % rows.length];
+        const inRow = btns.map((b, i) => ({ b, i })).filter(({ b }) => b.row === nextRow);
+        const match = inRow.find(({ b }) => b.col === cur.col) || inRow[0];
+        if (match) this.titleIndex = match.i;
       } else if (action === 'confirm' || action === 'idle') {
-        this.activateTitleButton(btns[idx]?.id || 'continue');
+        this.activateTitleButton(cur.id);
       }
     }
 
-    handleTitleClick(clientX, clientY) {
+    handleTitlePointer(clientX, clientY, isClick) {
       if (this.endingOverlay) {
-        this.endingOverlay = null;
+        if (isClick) this.endingOverlay = null;
         return;
       }
       const rect = this.canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) {
-        this.dismissTitle();
-        return;
-      }
+      if (!rect.width || !rect.height) return;
       const x = ((clientX - rect.left) / rect.width) * this.canvas.width;
       const y = ((clientY - rect.top) / rect.height) * this.canvas.height;
       const btns = this.titleButtons();
@@ -2460,11 +2825,14 @@ end
         const b = btns[i];
         if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
           this.titleIndex = i;
-          this.activateTitleButton(b.id);
+          if (isClick) this.activateTitleButton(b.id);
           return;
         }
       }
-      this.dismissTitle();
+    }
+
+    handleTitleClick(clientX, clientY) {
+      this.handleTitlePointer(clientX, clientY, true);
     }
 
     renderTitle(ctx) {
@@ -2485,6 +2853,44 @@ end
       }
 
       const cx = this.canvas.width / 2;
+      const btns = this.titleButtons();
+      const activeIdx = clamp(this.titleIndex || 0, 0, Math.max(0, btns.length - 1));
+
+      if (this.titleEraseConfirm) {
+        ctx.fillStyle = 'rgba(8, 10, 18, 0.85)';
+        ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+        this.drawBitmapText(ctx, `ARE YOU SURE YOU WANT TO ERASE SLOT ${this.store.activeSlot + 1}?`, cx, 175, 1, '#ffffff', 'center', 'middle', 1);
+        this.drawBitmapText(ctx, 'ALL PROGRESS IN THIS SLOT WILL BE LOST', cx, 200, 1, '#ff9e9e', 'center', 'middle', 1);
+        for (let i = 0; i < btns.length; i++) {
+          const b = btns[i];
+          this.drawBabaButton(ctx, b.x, b.y, b.w, b.h, b.label, i === activeIdx, b.color);
+        }
+        return;
+      }
+
+      if (this.titleSubmenu === 'start') {
+        ctx.fillStyle = 'rgba(8, 10, 18, 0.85)';
+        ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+        this.drawBitmapText(ctx, `CURRENT SAVE SLOT: SLOT ${this.store.activeSlot + 1}`, cx, 42, 1, '#6d83db', 'center', 'middle', 1);
+        this.drawBitmapText(ctx, 'SELECT THE LEVELPACK YOU WANT TO PLAY:', cx, 78, 1, '#ffffff', 'center', 'middle', 1);
+        for (let i = 0; i < btns.length; i++) {
+          const b = btns[i];
+          this.drawBabaButton(ctx, b.x, b.y, b.w, b.h, b.label, i === activeIdx, b.color);
+        }
+        return;
+      }
+
+      if (this.titleSubmenu === 'settings') {
+        ctx.fillStyle = 'rgba(8, 10, 18, 0.85)';
+        ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+        this.drawBitmapText(ctx, 'SETTINGS', cx, 110, 2, '#ffffff', 'center', 'middle', 2);
+        for (let i = 0; i < btns.length; i++) {
+          const b = btns[i];
+          this.drawBabaButton(ctx, b.x, b.y, b.w, b.h, b.label, i === activeIdx, b.color);
+        }
+        return;
+      }
+
       // Authentic 36x120 tall hand-drawn BABA IS YOU title logo letters from Assets.dat
       const pinkLogo = this.tintedLogo('#d9396a');
       const whiteLogo = this.tintedLogo('#ffffff');
@@ -2525,29 +2931,29 @@ end
 
       const wId = this.selectedTitleWorld();
       const worldInfo = PLAYABLE_WORLDS.find((w) => w.id === wId) || { label: wId.toUpperCase() };
-      const btns = this.titleButtons();
-      const activeIdx = this.titleIndex || 0;
       for (let i = 0; i < btns.length; i++) {
         const b = btns[i];
         this.drawBabaButton(ctx, b.x, b.y, b.w, b.h, b.label, i === activeIdx, b.color);
       }
 
-      // Slot 1 badge on right of Continue Playing (exact .exe rect 572,237,270,54)
-      ctx.fillStyle = '#202850';
-      ctx.fillRect(572, 237, 270, 54);
-      ctx.strokeStyle = '#4759b1';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(573, 238, 268, 52);
-      const frame = (Math.floor(this.tick / 12) % 3) + 1;
-      const baba = this.getImage(`${DATA_ROOT}Sprites/baba_0_${frame}.png`);
-      if (baba) {
-        ctx.fillStyle = '#08080c';
-        ctx.fillRect(584, 246, 36, 36);
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(baba, 591, 253, 22, 22);
+      // Slot badge only shown when active save slot has progress (matches .exe)
+      if (this.hasActiveSave()) {
+        ctx.fillStyle = '#202850';
+        ctx.fillRect(572, 237, 270, 54);
+        ctx.strokeStyle = '#4759b1';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(573, 238, 268, 52);
+        const frame = (Math.floor(this.tick / 12) % 3) + 1;
+        const baba = this.getImage(`${DATA_ROOT}Sprites/baba_0_${frame}.png`);
+        if (baba) {
+          ctx.fillStyle = '#08080c';
+          ctx.fillRect(584, 246, 36, 36);
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(baba, 591, 253, 22, 22);
+        }
+        this.drawBitmapText(ctx, worldInfo.label, 732, 253, 1, '#ffffff', 'center', 'middle', 1);
+        this.drawBitmapText(ctx, `SLOT ${this.store.activeSlot + 1}`, 732, 274, 1, '#6d83db', 'center', 'middle', 1);
       }
-      this.drawBitmapText(ctx, worldInfo.label, 732, 253, 1, '#ffffff', 'center', 'middle', 1);
-      this.drawBitmapText(ctx, 'SLOT 1', 732, 274, 1, '#6d83db', 'center', 'middle', 1);
 
       this.drawBitmapText(ctx, 'VERSION 481D', 10, this.canvas.height - 4, 1, '#ffffff', 'left', 'bottom', 1);
     }
@@ -2749,11 +3155,16 @@ end
           ctx.globalAlpha = 1;
         }
 
-        this.renderControlSpecials(ctx);
+        if (!(this.mapMode && this.totalWorldClears() > 0)) {
+          this.renderControlSpecials(ctx);
+        }
         if (this.mapMode) this.renderMapOverlay(ctx);
       }
 
       ctx.restore();
+      this.renderNoYouHint(ctx);
+      this.renderLevelIntro(ctx);
+      this.renderRestartConfirm(ctx);
       this.renderPauseMenu(ctx);
       this.renderTransition(ctx);
       this.renderTitle(ctx);
@@ -2841,12 +3252,9 @@ end
       window.addEventListener('resize', () => this.resizeCanvas());
       await this.loadPalette();
 
-      const saved = readStorageJson(STATE_KEY, null);
-      if (saved && this.bundle.levels[saved.world]?.[saved.level]) {
-        this.world = saved.world;
-        this.level = saved.level;
-      }
-
+      // Always start cleanly at baba/0level on fresh boot (never silently restore stale mid-puzzle state).
+      this.world = 'baba';
+      this.level = '0level';
       await this.bootLevel(this.world, this.level);
 
       let lastFrameTime = performance.now();
@@ -2854,7 +3262,22 @@ end
         const dtMs = Math.min(100, Math.max(0, (now || performance.now()) - lastFrameTime));
         lastFrameTime = now || performance.now();
         this.tick++;
-        if (this.started && !this.titleVisible && !this.pauseOpen && !this.transitioning && !this.mapMode && !this.events.length) {
+
+        // Smooth built-in hold-to-repeat matching Baba Is You.exe (~170ms delay, ~115ms repeat)
+        if (this.heldAction && this.started && !this.titleVisible && !this.pauseOpen && !this.restartConfirm && !this.transitioning && !this.events.length && !this.levelIntro) {
+          this.holdTimerMs += dtMs;
+          const threshold = this.holdRepeating ? 115 : 170;
+          if (this.holdTimerMs >= threshold) {
+            this.holdTimerMs -= threshold;
+            this.holdRepeating = true;
+            this.input(this.heldAction);
+          }
+        } else {
+          this.holdTimerMs = 0;
+          this.holdRepeating = false;
+        }
+
+        if (this.started && !this.titleVisible && !this.pauseOpen && !this.restartConfirm && !this.transitioning && !this.mapMode && !this.events.length && !this.levelIntro) {
           const autoOn = this.system?.generaldata5?.values?.[15] || 0;
           if (autoOn > 0) {
             const delay = Math.max(1, Number(this.system?.generaldata5?.values?.[17]) || 10);
@@ -2936,13 +3359,34 @@ end
         P: 'pause',
       };
 
+      const repeatableActions = new Set(['right', 'up', 'left', 'down', 'undo']);
+
+      canvas.addEventListener('pointermove', (e) => {
+        if (rt.titleVisible) {
+          rt.handleTitlePointer(e.clientX, e.clientY, false);
+        } else if (rt.pauseOpen || rt.restartConfirm) {
+          rt.handleOverlayPointer(e.clientX, e.clientY, false);
+        }
+      });
+
       canvas.addEventListener('pointerdown', (e) => {
         if (rt.titleVisible) {
-          rt.handleTitleClick(e.clientX, e.clientY);
+          rt.handleTitlePointer(e.clientX, e.clientY, true);
+        } else if (rt.levelIntro) {
+          rt.levelIntro = null;
+        } else if (rt.pauseOpen || rt.restartConfirm) {
+          rt.handleOverlayPointer(e.clientX, e.clientY, true);
         } else {
           rt.canvas.focus();
           rt.resumeMusicIfReady();
         }
+      });
+
+      window.addEventListener('blur', () => {
+        rt.keysDown.clear();
+        rt.heldAction = null;
+        rt.holdTimerMs = 0;
+        rt.holdRepeating = false;
       });
 
       window.addEventListener('keydown', (e) => {
@@ -2954,24 +3398,40 @@ end
           const titleAction = keymap[e.key];
           if (rt.endingOverlay) {
             rt.endingOverlay = null;
-          } else if (titleAction && ['up', 'down', 'left', 'right', 'confirm', 'idle'].includes(titleAction)) {
+          } else if (titleAction && ['up', 'down', 'left', 'right', 'confirm', 'idle', 'pause'].includes(titleAction)) {
             rt.handleTitleKey(titleAction);
-          } else {
-            rt.dismissTitle();
           }
           return;
         }
         const action = keymap[e.key];
         if (action) {
           e.preventDefault();
-          rt.keysDown.add(action);
-          rt.input(action);
+          if (repeatableActions.has(action)) {
+            if (e.repeat) return;
+            rt.keysDown.add(action);
+            rt.heldAction = action;
+            rt.holdTimerMs = 0;
+            rt.holdRepeating = false;
+            rt.input(action);
+          } else {
+            if (e.repeat) return;
+            rt.keysDown.add(action);
+            rt.input(action);
+          }
         }
       });
 
       window.addEventListener('keyup', (e) => {
         const action = keymap[e.key];
-        if (action) rt.keysDown.delete(action);
+        if (action) {
+          rt.keysDown.delete(action);
+          if (rt.heldAction === action) {
+            const fallback = [...rt.keysDown].find((a) => repeatableActions.has(a)) || null;
+            rt.heldAction = fallback;
+            rt.holdTimerMs = 0;
+            rt.holdRepeating = false;
+          }
+        }
       });
 
       await rt.start();
