@@ -1552,9 +1552,9 @@ end
         return;
       }
 
-      // Fallback only for disconnected unlocked nodes (e.g. Museum "More Unused Levels")
-      // that have no walkable path component connecting them to the current tile.
-      const reachable = new Set([`${cx},${cy}`]);
+      // Fallback only for truly disconnected unlocked islands (e.g. Museum "More Unused Levels")
+      // that have no path-graph connection (even through closed gates or uncleared paths) to (cx, cy).
+      const connectedGraph = new Set([`${cx},${cy}`]);
       const q = [[cx, cy]];
       let head = 0;
       const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -1562,8 +1562,9 @@ end
         const [x, y] = q[head++];
         for (const [dx, dy] of dirs) {
           const k = `${x + dx},${y + dy}`;
-          if (reachable.has(k) || !data.unlockedTiles?.has(k)) continue;
-          reachable.add(k);
+          if (connectedGraph.has(k)) continue;
+          if (!data.pathAt.has(k) && !data.nodeAt.has(k)) continue;
+          connectedGraph.add(k);
           q.push([x + dx, y + dy]);
         }
       }
@@ -1572,7 +1573,7 @@ end
       let bestScore = -Infinity;
       for (const n of data.nodes) {
         if (!data.unlocked.has(n.file)) continue;
-        if (reachable.has(`${n.x},${n.y}`)) continue;
+        if (connectedGraph.has(`${n.x},${n.y}`)) continue;
         const dx = n.x - cx;
         const dy = n.y - cy;
         const forward = dx * vec[0] + dy * vec[1];
