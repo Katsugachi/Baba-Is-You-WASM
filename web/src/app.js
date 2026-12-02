@@ -3411,6 +3411,7 @@ end
       });
 
       canvas.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
         if (rt.titleVisible) {
           rt.handleTitlePointer(e.clientX, e.clientY, true);
         } else if (rt.levelIntro) {
