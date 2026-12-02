@@ -75,7 +75,7 @@
       this.memory = { settings: {} };
       this.activeSlot = 0;
       this.slots = [{}, {}, {}];
-      this.syncSaveFromStorage();
+      this.syncSaveFromStorage(true);
       for (const [path, text] of Object.entries(bundle.texts || {})) {
         this.files[normPath(path)] = parseIni(text);
       }
@@ -142,17 +142,19 @@
       return val == null ? '' : String(val);
     }
 
-    syncSaveFromStorage() {
+    syncSaveFromStorage(updateActiveSlot = false) {
       try {
         const raw = localStorage.getItem(SLOTS_KEY);
         if (!raw) {
-          this.activeSlot = 0;
+          if (updateActiveSlot) this.activeSlot = 0;
           this.slots = [{}, {}, {}];
           return;
         }
         const parsed = JSON.parse(raw);
         if (parsed && Array.isArray(parsed.slots)) {
-          this.activeSlot = clamp(Number(parsed.activeSlot) || 0, 0, NUM_SAVE_SLOTS - 1);
+          if (updateActiveSlot) {
+            this.activeSlot = clamp(Number(parsed.activeSlot) || 0, 0, NUM_SAVE_SLOTS - 1);
+          }
           this.slots = Array.from({ length: NUM_SAVE_SLOTS }, (_, i) =>
             (parsed.slots[i] && typeof parsed.slots[i] === 'object') ? parsed.slots[i] : {}
           );
