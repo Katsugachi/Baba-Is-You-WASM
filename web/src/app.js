@@ -2,6 +2,7 @@
   'use strict';
 
   const DATA_ROOT = 'Base Files/Data/';
+  const LEGACY_SAVE_KEY = 'baba-wasm-save-v1';
   const SLOTS_KEY = 'baba-wasm-slots-v2';
   const SETTINGS_KEY = 'baba-wasm-settings-v1';
   const NUM_SAVE_SLOTS = 3;
@@ -148,6 +149,14 @@
         if (!raw) {
           if (updateActiveSlot) this.activeSlot = 0;
           this.slots = [{}, {}, {}];
+          const legacyRaw = localStorage.getItem(LEGACY_SAVE_KEY);
+          if (legacyRaw) {
+            const legacy = JSON.parse(legacyRaw);
+            if (legacy && typeof legacy === 'object' && !Array.isArray(legacy) && Object.keys(legacy).length > 0) {
+              this.slots[0] = legacy;
+              this.persistSlots();
+            }
+          }
           return;
         }
         const parsed = JSON.parse(raw);
